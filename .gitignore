@@ -1,0 +1,17 @@
+# Dependencies & build
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Secrets & environment
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Verification & local test data
+scripts/codes.txt
+playwright-report/
+test-results/
+.DS_Store
+Thumbs.db
