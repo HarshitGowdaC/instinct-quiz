@@ -1,3 +1,5 @@
+import { Badge, Panel, Stat } from '../../components/ui';
+
 interface FinishedScreenProps {
   finalRevealed: boolean;
   teamName: string;
@@ -15,44 +17,48 @@ export function FinishedScreen({
 }: FinishedScreenProps) {
   if (!finalRevealed) {
     return (
-      <div className="border-4 border-black bg-white p-6 text-center space-y-4">
-        <p className="text-xs font-bold uppercase tracking-widest">PROTOCOL COMPLETE</p>
-        <h1 className="font-display text-3xl sm:text-4xl uppercase">
-          Quiz complete. Results are being verified. Please wait.
-        </h1>
-        <p className="text-xs font-bold">
-          TEAM: {teamName} · CURRENT SCORE: {points} PTS
-        </p>
-      </div>
+      <Panel label="PROTOCOL COMPLETE">
+        <div className="py-6 text-center space-y-4">
+          <Badge tone="amber">VERIFYING RESULTS</Badge>
+          <h1 className="font-display text-3xl sm:text-4xl uppercase text-[var(--text-primary)]">
+            Quiz complete. Results are being verified. Please wait.
+          </h1>
+          <p className="font-mono-tech text-xs text-[var(--text-muted)] uppercase">
+            UNIT: {teamName} · SCORE: {points} PTS
+          </p>
+        </div>
+      </Panel>
     );
   }
 
   return (
     <div
-      className={`border-4 border-black p-6 space-y-5 ${
-        eliminated ? 'bg-white text-black' : 'bg-black text-white'
+      className={`border p-6 space-y-5 ${
+        eliminated
+          ? 'border-[var(--accent-red)] bg-[var(--accent-red)]/12 text-[var(--text-primary)]'
+          : 'border-[var(--accent-green)] bg-[var(--accent-green)]/12 text-[var(--text-primary)]'
       }`}
     >
-      <div className="border-b-2 border-current pb-3 flex items-center justify-between">
-        <span className="text-xs font-bold uppercase tracking-widest">FINAL DISPOSITION</span>
-        <span className="text-xs font-bold uppercase">{teamName}</span>
+      <div className="flex items-center justify-between border-b border-current/25 pb-3">
+        <Badge tone={eliminated ? 'red' : 'green'}>
+          {eliminated ? 'ELIMINATED' : 'SAFE // ADVANCE'}
+        </Badge>
+        <span className="font-mono-tech text-xs font-bold uppercase">{teamName}</span>
       </div>
 
-      <h1 className="font-display text-3xl sm:text-4xl uppercase leading-tight">
+      <h1
+        className={`font-display text-4xl sm:text-5xl uppercase leading-tight ${
+          eliminated ? 'text-[var(--accent-red)]' : 'text-[var(--accent-green)]'
+        }`}
+      >
         {eliminated
           ? 'Your mission ends here. Thank you for playing.'
           : 'YOU HAVE REACHED THE SAFE POINT. Proceed to Round 2.'}
       </h1>
 
-      <div className="grid grid-cols-2 gap-3 border-t-2 border-current pt-4">
-        <div>
-          <p className="text-[11px] font-bold uppercase opacity-80">FINAL RANK</p>
-          <p className="font-display text-4xl">#{finalRank ?? '-'}</p>
-        </div>
-        <div>
-          <p className="text-[11px] font-bold uppercase opacity-80">TOTAL POINTS</p>
-          <p className="font-display text-4xl">{points}</p>
-        </div>
+      <div className="grid grid-cols-2 gap-4 border-t border-current/25 pt-4">
+        <Stat label="FINAL RANK" value={`#${finalRank ?? '-'}`} />
+        <Stat label="TOTAL POINTS" value={points} accent={eliminated ? 'red' : 'green'} />
       </div>
     </div>
   );

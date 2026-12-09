@@ -1,18 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CountdownTimer } from '../../components/CountdownTimer';
+import { Badge, Button, OptionCard, Panel, Timer, Toast } from '../../components/ui';
+import { mapTeamError } from '../../lib/errors';
 import { rpc } from '../../lib/rpc';
 import { sharedServerClock } from '../../lib/time';
 import type { OptionLetter, QuestionPayload } from '../../lib/types';
 
 interface QuestionScreenProps {
   token: string;
+  teamName: string;
+  flowMode?: 'self_paced' | 'synced';
+  displayNo?: number;
   question: QuestionPayload | null;
   endsAt: string | null | undefined;
   durationS: number;
   graceMs: number;
   autoLockOnTimeout: boolean;
   serverLockedOption: OptionLetter | null;
-  onLocked: (opt: OptionLetter) => void;
+  connected: boolean;
+  paused?: boolean;
+  teamsLocked?: number;
+  activeTeamsCount?: number;
+  onLocked: (opt: OptionLetter, allActiveLocked?: boolean) => void;
   onSessionReplaced: () => void;
 }
 
@@ -25,12 +33,19 @@ const OPTIONS: { key: OptionLetter; field: keyof QuestionPayload }[] = [
 
 export function QuestionScreen({
   token,
+  teamName,
+  flowMode = 'synced',
+  displayNo,
   question,
   endsAt,
   durationS,
   graceMs,
   autoLockOnTimeout,
   serverLockedOption,
+  connected,
+  paused = false,
+  teamsLocked = 0,
+  activeTeamsCount = 0,
   onLocked,
   onSessionReplaced,
 }: QuestionScreenProps) {
@@ -56,9 +71,9 @@ export function QuestionScreen({
 
   const attemptSubmit = useCallback(
     async (opt: OptionLetter, attempt = 0) => {
-      if (!question) return;
+      if (!question || paused) return;
       setSending(true);
-      setStatusMsg('Sending...');
+      setStatusMsg('Transmitting lock to server...');
 
       try {
         const res = await rpc.submitAnswer(token, question.question_no, opt);
@@ -68,7 +83,7 @@ export function QuestionScreen({
           setSelected(finalOpt);
           setSending(false);
           setStatusMsg(null);
-          onLocked(finalOpt);
+          onLocked(finalOpt, res.all_active_locked);
           return;
         }
 
@@ -81,20 +96,21 @@ export function QuestionScreen({
         if (res.error === 'TIME_EXPIRED' || res.error === 'QUESTION_NOT_OPEN') {
           setSending(false);
           setExpired(true);
-          setStatusMsg('Time up. Deadline passed before lock reached the server.');
+          setStatusMsg(mapTeamError(res.error));
           return;
         }
 
         setSending(false);
-        setStatusMsg('Could not lock answer. Tap LOCK ANSWER again.');
+        setStatusMsg(mapTeamError(res.error));
       } catch {
         const endsMs = endsAt ? Date.parse(endsAt) : 0;
         const stillInGrace =
           endsMs > 0 && sharedServerClock.getServerNowMs() <= endsMs + graceMs;
 
         if (stillInGrace) {
-          const delay = Math.min(3000, 400 * Math.pow(2, attempt));
-          setStatusMsg('Sending... retrying connection');
+          const jitter = Math.floor(Math.random() * 250);
+          const delay = Math.min(3000, 400 * Math.pow(2, attempt)) + jitter;
+          setStatusMsg('Reconnecting... retrying lock automatically');
           retryTimerRef.current = window.setTimeout(() => {
             void attemptSubmit(opt, attempt + 1);
           }, delay);
@@ -105,7 +121,7 @@ export function QuestionScreen({
         }
       }
     },
-    [endsAt, graceMs, onLocked, onSessionReplaced, question, token]
+    [endsAt, graceMs, onLocked, onSessionReplaced, paused, question, token]
   );
 
   const handleExpire = useCallback(() => {
@@ -124,113 +140,128 @@ export function QuestionScreen({
 
   if (!question) {
     return (
-      <div className="border-4 border-black bg-white p-6 text-center">
-        <p className="font-bold text-sm uppercase">LOADING QUESTION...</p>
-      </div>
+      <Panel label="LOADING SCENARIO">
+        <div className="py-8 space-y-3 animate-pulse">
+          <div className="h-4 bg-[var(--bg-elevated)] w-3/4" />
+          <div className="h-4 bg-[var(--bg-elevated)] w-1/2" />
+        </div>
+      </Panel>
     );
   }
 
   const isLocked = lockedOption !== null;
-  const inputsDisabled = isLocked || sending || expired;
+  const inputsDisabled = isLocked || sending || expired || paused;
+
+  const shownNumber = displayNo ?? question.display_no ?? question.question_no;
 
   return (
-    <div className="space-y-4">
-      <div className="border-4 border-black bg-white p-4 space-y-3">
-        <div className="flex items-center justify-between border-b-2 border-black pb-2">
-          <span className="font-display text-2xl uppercase">
-            QUESTION {question.question_no} / 15
-          </span>
-          {isLocked && (
-            <span className="bg-black text-white px-2.5 py-1 text-xs font-bold uppercase">
-              ✓ LOCKED
-            </span>
-          )}
-        </div>
+    <div className="space-y-3 pb-20">
+      <div className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-3.5 py-2 flex items-center justify-between gap-2 font-mono-tech text-[11px] uppercase tracking-wider">
+        <span className="truncate font-bold text-[var(--text-primary)]">{teamName}</span>
+        <span className="font-bold text-[var(--accent-amber)] shrink-0">
+          Question {shownNumber} of 15
+        </span>
+        <span className="flex items-center gap-1.5 shrink-0 text-[var(--text-muted)]">
+          <span
+            className={`inline-block w-2 h-2 rounded-full ${
+              paused
+                ? 'bg-[var(--accent-amber)]'
+                : connected
+                ? 'bg-[var(--accent-green)]'
+                : 'bg-[var(--accent-amber)]'
+            }`}
+          />
+          {paused ? 'PAUSED' : connected ? 'LIVE' : 'SYNC'}
+        </span>
+      </div>
 
-        <CountdownTimer
+      <Panel>
+        <Timer
           endsAt={endsAt}
           durationS={durationS}
           showHintAt10s={!isLocked && !expired}
           hasLocked={isLocked}
+          paused={paused}
           onExpire={handleExpire}
+          size="hero"
         />
-      </div>
+      </Panel>
 
-      <div className="border-4 border-black bg-white p-4 sm:p-5">
-        <p className="text-base sm:text-lg font-bold leading-snug mb-4">{question.body}</p>
+      <Panel
+        label="SCENARIO"
+        rightSlot={
+          isLocked ? (
+            <Badge tone="green">LOCKED</Badge>
+          ) : selected ? (
+            <Badge tone="amber">SELECTED: {selected}</Badge>
+          ) : null
+        }
+      >
+        <p className="font-sans-body text-[18px] sm:text-xl font-semibold leading-snug text-[var(--text-primary)] mb-4">
+          {question.body}
+        </p>
 
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           {OPTIONS.map(({ key, field }) => {
             const isSelected = selected === key;
             const isThisLocked = lockedOption === key;
-
             return (
-              <button
+              <OptionCard
                 key={key}
-                type="button"
+                letter={key}
+                text={String(question[field])}
+                selected={isSelected}
+                locked={isThisLocked}
+                dimmed={inputsDisabled && !isSelected && !isThisLocked}
                 disabled={inputsDisabled}
-                onClick={() => {
+                onSelect={() => {
                   if (!inputsDisabled) setSelected(key);
                 }}
-                onContextMenu={(e) => e.preventDefault()}
-                className={`w-full min-h-[56px] p-3.5 border-3 border-black text-left flex items-start gap-3 transition-colors ${
-                  isSelected
-                    ? 'bg-black text-white'
-                    : 'bg-white text-black hover:bg-neutral-100'
-                } ${inputsDisabled && !isSelected ? 'opacity-50' : ''}`}
-              >
-                <span
-                  className={`w-7 h-7 shrink-0 border-2 flex items-center justify-center font-bold text-sm ${
-                    isSelected
-                      ? 'border-white bg-white text-black'
-                      : 'border-black bg-white text-black'
-                  }`}
-                >
-                  {isThisLocked ? '✓' : key}
-                </span>
-                <span className="text-sm sm:text-base font-bold leading-snug">
-                  {String(question[field])}
-                </span>
-              </button>
+              />
             );
           })}
         </div>
-      </div>
+      </Panel>
 
-      {isLocked ? (
-        <div
-          role="status"
-          className="border-4 border-black bg-black text-white p-4 text-center font-bold uppercase tracking-wider text-sm"
-        >
-          ✓ ANSWER LOCKED. Wait for others.
-        </div>
-      ) : expired && !sending && !autoLockOnTimeout ? (
-        <div
-          role="status"
-          className="border-4 border-black bg-white p-4 text-center font-bold uppercase text-sm"
-        >
-          {statusMsg || 'Time up. Not locked, so no answer counted.'}
-        </div>
-      ) : (
-        <div className="space-y-2">
-          {statusMsg && (
-            <div className="border-2 border-black bg-neutral-100 p-2.5 text-center text-xs font-bold uppercase">
-              {statusMsg}
+      <div className="sticky bottom-0 z-20 pt-2 pb-1 bg-[var(--bg-console)]/95 backdrop-blur-xs">
+        {isLocked ? (
+          flowMode === 'self_paced' ? (
+            <Toast tone="green" message="Answer recorded. Advancing to next scenario..." />
+          ) : (
+            <div className="border border-[var(--accent-green)] bg-[var(--accent-green)]/12 px-4 py-3 space-y-1 text-center">
+              <p className="font-mono-tech text-xs font-bold text-[var(--accent-green)] uppercase">
+                LOCKED. Waiting for other teams...
+              </p>
+              <p className="font-mono-tech text-[11px] text-[var(--text-muted)] tabular-nums">
+                {teamsLocked} / {Math.max(teamsLocked, activeTeamsCount)} teams locked
+              </p>
             </div>
-          )}
-          <button
-            type="button"
-            disabled={!selected || inputsDisabled}
-            onClick={() => {
-              if (selected) void attemptSubmit(selected, 0);
-            }}
-            onContextMenu={(e) => e.preventDefault()}
-            className="w-full min-h-[60px] bg-black text-white font-display text-2xl tracking-wider uppercase border-4 border-black disabled:opacity-35 active:translate-y-0.5"
-          >
-            {sending ? 'SENDING...' : 'LOCK ANSWER'}
-          </button>
-        </div>
-      )}
+          )
+        ) : paused ? (
+          <Toast tone="amber" message="Quiz paused by host. Stand by." />
+        ) : expired && !sending && !autoLockOnTimeout ? (
+          <Toast
+            tone="red"
+            message={statusMsg || 'Time up. Not locked, so no answer counted.'}
+          />
+        ) : (
+          <div className="space-y-2">
+            {statusMsg && <Toast tone="amber" message={statusMsg} />}
+            <Button
+              type="button"
+              fullWidth
+              variant="primary"
+              disabled={!selected || inputsDisabled}
+              onClick={() => {
+                if (selected) void attemptSubmit(selected, 0);
+              }}
+              className="min-h-[56px] text-base"
+            >
+              {sending ? 'SENDING...' : selected ? `LOCK ANSWER (${selected})` : 'LOCK ANSWER'}
+            </Button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

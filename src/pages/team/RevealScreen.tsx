@@ -1,4 +1,7 @@
+import { useEffect, useState } from 'react';
 import { LeaderboardTable } from '../../components/LeaderboardTable';
+import { Badge, OptionCard, Panel } from '../../components/ui';
+import { sharedServerClock } from '../../lib/time';
 import type { LeaderboardEntry, OptionLetter, QuestionPayload } from '../../lib/types';
 
 interface RevealScreenProps {
@@ -11,6 +14,9 @@ interface RevealScreenProps {
   leaderboardTop: LeaderboardEntry[];
   leaderboardMine: LeaderboardEntry | null;
   teamId?: string;
+  autoAdvance?: boolean;
+  phaseEndsAt?: string | null;
+  paused?: boolean;
 }
 
 const OPTIONS: { key: OptionLetter; field: keyof QuestionPayload }[] = [
@@ -30,73 +36,89 @@ export function RevealScreen({
   leaderboardTop,
   leaderboardMine,
   teamId,
+  autoAdvance = false,
+  phaseEndsAt,
+  paused = false,
 }: RevealScreenProps) {
+  const earned = myPoints > 0;
+  const [remSec, setRemSec] = useState<number>(() =>
+    Math.ceil(sharedServerClock.getRemainingMs(phaseEndsAt) / 1000)
+  );
+
+  useEffect(() => {
+    if (!autoAdvance || !phaseEndsAt || paused) return;
+    const update = () => {
+      setRemSec(Math.max(0, Math.ceil(sharedServerClock.getRemainingMs(phaseEndsAt) / 1000)));
+    };
+    update();
+    const id = window.setInterval(update, 150);
+    return () => window.clearInterval(id);
+  }, [autoAdvance, paused, phaseEndsAt]);
+
   return (
     <div className="space-y-4">
-      <div className="border-4 border-black bg-white p-4 sm:p-5 space-y-4">
-        <div className="flex items-center justify-between border-b-2 border-black pb-2">
-          <span className="font-display text-2xl uppercase">
-            {question ? `QUESTION ${question.question_no} CLOSED` : 'QUESTION CLOSED'}
-          </span>
-          <span className="bg-black text-white px-3 py-1 font-display text-xl">
-            +{myPoints} PTS
-          </span>
-        </div>
+      <Panel
+        label={
+          question ? `Question ${question.question_no} of 15 // CLOSED` : 'SCENARIO CLOSED'
+        }
+        rightSlot={
+          <Badge tone={earned ? 'green' : 'red'}>
+            +{myPoints} PTS {leaderboardMine ? `· RANK #${leaderboardMine.rank}` : ''}
+          </Badge>
+        }
+      >
+        <div className="space-y-4">
+          {question && (
+            <>
+              <p className="font-sans-body text-[17px] font-semibold leading-snug text-[var(--text-primary)]">
+                {question.body}
+              </p>
+              <div className="space-y-2">
+                {OPTIONS.map(({ key, field }) => {
+                  const isCorrect = key === correctOption;
+                  const isMine = key === mySelected;
+                  return (
+                    <OptionCard
+                      key={key}
+                      letter={key}
+                      text={String(question[field])}
+                      selected={isMine && !isCorrect}
+                      locked={false}
+                      correct={isCorrect}
+                      dimmed={!isCorrect && !isMine}
+                      disabled
+                      onSelect={() => undefined}
+                    />
+                  );
+                })}
+              </div>
+            </>
+          )}
 
-        {question && (
-          <>
-            <p className="text-sm sm:text-base font-bold">{question.body}</p>
-            <div className="space-y-2">
-              {OPTIONS.map(({ key, field }) => {
-                const isCorrect = key === correctOption;
-                const isMine = key === mySelected;
-                return (
-                  <div
-                    key={key}
-                    className={`p-3 border-2 border-black flex items-start justify-between gap-2 text-xs sm:text-sm ${
-                      isCorrect ? 'bg-black text-white font-bold' : 'bg-white text-black'
-                    }`}
-                  >
-                    <div className="flex items-start gap-2">
-                      <span className="font-bold shrink-0">{key}.</span>
-                      <span>{String(question[field])}</span>
-                    </div>
-                    <div className="shrink-0 flex gap-1">
-                      {isMine && (
-                        <span
-                          className={`px-1.5 py-0.5 text-[10px] font-bold uppercase border ${
-                            isCorrect
-                              ? 'border-white text-white'
-                              : 'border-black bg-neutral-200 text-black'
-                          }`}
-                        >
-                          YOURS
-                        </span>
-                      )}
-                      {isCorrect && (
-                        <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase border border-white">
-                          CORRECT
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
+          {explanation && (
+            <div className="border border-[var(--border-hairline)] bg-[var(--bg-console)] p-3.5 text-sm leading-relaxed">
+              <span className="font-mono-tech text-[11px] font-bold uppercase tracking-widest text-[var(--accent-amber)] block mb-1">
+                DEBRIEF
+              </span>
+              <p className="text-[var(--text-primary)]">{explanation}</p>
             </div>
-          </>
-        )}
+          )}
 
-        {explanation && (
-          <div className="border-2 border-black bg-neutral-100 p-3 text-xs sm:text-sm leading-relaxed">
-            <span className="font-bold uppercase block mb-1">DEBRIEF</span>
-            {explanation}
+          <div className="border-t border-[var(--border-hairline)] pt-3 flex items-center justify-center gap-2 font-mono-tech text-xs uppercase tracking-wider">
+            {paused ? (
+              <Badge tone="amber">PAUSED</Badge>
+            ) : autoAdvance && phaseEndsAt ? (
+              <span className="text-[var(--accent-amber)] font-bold tabular-nums">
+                Next scenario in {remSec} s
+              </span>
+            ) : (
+              <span className="text-[var(--text-muted)]">
+                Waiting for the host to open the next scenario...
+              </span>
+            )}
           </div>
-        )}
-
-        <p className="text-center text-xs font-bold uppercase tracking-wider border-t-2 border-black pt-3">
-          Waiting for the next question...
-        </p>
-      </div>
+        </div>
+      </Panel>
 
       {showLeaderboard && (
         <LeaderboardTable rows={leaderboardTop} myTeamId={teamId} myRow={leaderboardMine} />

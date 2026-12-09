@@ -1,6 +1,5 @@
 import { useState } from 'react';
-import { ConfirmDialog } from '../../components/ConfirmDialog';
-import { CountdownTimer } from '../../components/CountdownTimer';
+import { Badge, Button, ConfirmDialog, Panel, Stat, Table, Toast } from '../../components/ui';
 import { buildCsv, downloadCsv } from '../../lib/csv';
 import { rpc } from '../../lib/rpc';
 import type { AdminDashboardResponse } from '../../lib/types';
@@ -12,17 +11,28 @@ interface AdminDashboardProps {
 
 export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<string | null>(null);
+  const [msg, setMsg] = useState<{ tone: 'amber' | 'green' | 'red'; text: string } | null>(null);
   const [includeTestExport, setIncludeTestExport] = useState(false);
   const [durationInput, setDurationInput] = useState<number>(data.config.question_duration_s);
   const [elimInput, setElimInput] = useState<number>(data.config.eliminate_count);
+  const [revealInput, setRevealInput] = useState<number>(data.config.reveal_seconds ?? 8);
+  const [gapInput, setGapInput] = useState<number>(data.config.gap_seconds ?? 4);
+  const [minOpenInput, setMinOpenInput] = useState<number>(data.config.min_open_seconds ?? 10);
+  const [basePtsInput, setBasePtsInput] = useState<number>(data.config.base_points ?? 500);
+  const [bonusMaxInput, setBonusMaxInput] = useState<number>(data.config.speed_bonus_max ?? 500);
+  const [windowMinInput, setWindowMinInput] = useState<number>(
+    data.config.round_window_minutes ?? 20
+  );
   const [confirmState, setConfirmState] = useState<{
     title: string;
     message: string;
+    confirmLabel?: string;
+    submittingLabel?: string;
+    successMessage?: string;
+    requireText?: string;
+    danger?: boolean;
     action: () => Promise<{ ok?: boolean; error?: string; warning?: string | null }>;
   } | null>(null);
-  const [resetPromptOpen, setResetPromptOpen] = useState(false);
-  const [resetText, setResetText] = useState('');
 
   const { config, phase, current_question, not_locked_teams, teams, boundary_tie } = data;
   const activeTeams = teams.filter((t) => t.status === 'active' && !t.is_test);
@@ -30,27 +40,89 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
   const lockedCount =
     config.current_question_no > 0 ? Math.max(0, activeTeams.length - not_locked_teams.length) : 0;
 
-  const canOpenNext =
-    (phase === 'lobby' && config.current_question_no === 0) ||
-    (phase === 'closed' && config.current_question_no < 15);
+  const isSelfPaced = (config.flow_mode ?? 'self_paced') === 'self_paced';
+  const finishedCount = activeTeams.filter(
+    (t) => t.progress_status === 'finished' || t.progress_status === 'timed_out'
+  ).length;
+  const isLobbyStart =
+    (config.flow_phase ?? phase) === 'lobby' && config.status === 'lobby';
+  const isRunningRound = isSelfPaced
+    ? config.status === 'question_open'
+    : config.flow_phase === 'open' || config.flow_phase === 'reveal' || config.flow_phase === 'gap';
+  const canOpenManualNext =
+    !isSelfPaced && !config.auto_advance && phase === 'closed' && config.current_question_no < 15;
   const nextQNo = config.current_question_no + 1;
-  const canExtendOrEnd = phase === 'open';
-  const canFinish = phase === 'closed' && config.current_question_no === 15;
+  const canExtendOrEnd = isSelfPaced ? config.status === 'question_open' : phase === 'open';
+  const canFinish = !isSelfPaced && phase === 'closed' && config.current_question_no === 15;
   const canReveal = phase === 'finished' && !config.final_revealed;
+  const canOpenResults = isSelfPaced && phase === 'finished' && !config.results_open;
 
-  const runAction = async (fn: () => Promise<{ ok?: boolean; error?: string; warning?: string | null }>) => {
+  const mapAdminError = (code?: string): string => {
+    switch (code) {
+      case 'UNAUTHORIZED':
+        return 'Not signed in as admin.';
+      case 'CONFIRM_REQUIRED':
+        return 'Confirmation text did not match.';
+      case 'Q15_NOT_CLOSED':
+        return 'Question 15 must be closed before finishing the quiz.';
+      case 'NOT_OPEN':
+        return 'No question is currently open.';
+      case 'NOT_FINISHED':
+        return 'Finish the quiz before revealing eliminations.';
+      default:
+        return code ? `Action failed: ${code}` : 'Network error, try again.';
+    }
+  };
+
+  const runAction = async (
+    fn: () => Promise<{ ok?: boolean; error?: string; warning?: string | null }>,
+    successText = 'Command executed.'
+  ) => {
     setBusy(true);
     setMsg(null);
     try {
       const res = await fn();
       if (!res.ok) {
-        setMsg(`Action blocked: ${res.error || 'UNKNOWN_ERROR'}`);
+        setMsg({ tone: 'red', text: mapAdminError(res.error) });
       } else if (res.warning) {
-        setMsg(`Completed with warning: ${res.warning}`);
+        setMsg({ tone: 'amber', text: `Completed with warning: ${res.warning}` });
+      } else {
+        setMsg({ tone: 'green', text: successText });
       }
       await onRefresh();
-    } catch (e) {
-      setMsg(e instanceof Error ? e.message : 'Action failed');
+    } catch {
+      setMsg({ tone: 'red', text: 'Network error, try again.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runModalAction = async (
+    fn: () => Promise<{ ok?: boolean; error?: string; warning?: string | null }>,
+    successText = 'Command executed.'
+  ) => {
+    setBusy(true);
+    try {
+      const res = await fn();
+      if (!res.ok) {
+        throw new Error(mapAdminError(res.error));
+      }
+      setMsg({
+        tone: res.warning ? 'amber' : 'green',
+        text: res.warning ? `Completed with warning: ${res.warning}` : successText,
+      });
+      setConfirmState(null);
+      await onRefresh();
+    } catch (err) {
+      if (err instanceof Error && err.message) {
+        if (err.message.includes('schema cache')) {
+          throw new Error(
+            'Database function missing from PostgREST schema cache. Run 0007_self_paced_and_speed_scoring.sql and 0008_reload_schema_cache.sql in Supabase SQL Editor.'
+          );
+        }
+        throw err;
+      }
+      throw new Error('Network error, try again.');
     } finally {
       setBusy(false);
     }
@@ -67,7 +139,7 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
       r.eliminated ?? '',
     ]);
     downloadCsv(
-      `the-instinct-leaderboard.csv`,
+      'the-instinct-leaderboard.csv',
       buildCsv(['rank', 'team_name', 'points', 'total_ms', 'eliminated'], rows)
     );
   };
@@ -86,7 +158,7 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
       r.submitted_at,
     ]);
     downloadCsv(
-      `the-instinct-answers.csv`,
+      'the-instinct-answers.csv',
       buildCsv(
         [
           'team_name',
@@ -114,169 +186,562 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
       JSON.stringify(r.detail ?? {}),
     ]);
     downloadCsv(
-      `the-instinct-event-log.csv`,
+      'the-instinct-event-log.csv',
       buildCsv(['id', 'at', 'actor', 'action', 'detail'], rows)
     );
   };
 
+  const sortedLeaderboard = [...activeTeams].sort((a, b) => {
+    if (a.rank !== null && b.rank !== null) return a.rank - b.rank;
+    return b.points - a.points;
+  });
+
   return (
-    <div className="space-y-5">
-      {msg && (
-        <div className="border-2 border-black bg-black text-white p-3 text-xs font-bold uppercase">
-          {msg}
-        </div>
-      )}
+    <div className="space-y-4">
+      {msg && <Toast tone={msg.tone} message={msg.text} />}
 
       {boundary_tie && (
-        <div className="border-4 border-red-600 bg-white p-4 space-y-3">
-          <p className="text-xs font-bold uppercase text-red-600">
-            BOUNDARY TIE DETECTED — MANUAL OVERRIDE REQUIRED
-          </p>
-          <p className="text-sm font-bold">
-            {boundary_tie.advancing_team.team_name} ({boundary_tie.advancing_team.points} pts,{' '}
-            {boundary_tie.advancing_team.total_ms} ms) and{' '}
-            {boundary_tie.eliminated_team.team_name} ({boundary_tie.eliminated_team.points} pts,{' '}
-            {boundary_tie.eliminated_team.total_ms} ms) have identical score and time at the
-            elimination cutoff.
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              disabled={busy || phase !== 'finished'}
-              onClick={() =>
-                void runAction(() =>
-                  rpc.adminBoundaryOverride(
-                    boundary_tie.advancing_team.team_id!,
-                    boundary_tie.eliminated_team.team_id!
+        <Panel
+          label="BOUNDARY TIE DETECTED // MANUAL OVERRIDE"
+          rightSlot={<Badge tone="red">ACTION REQUIRED</Badge>}
+          className="border-[var(--accent-red)]"
+        >
+          <div className="space-y-3">
+            <p className="text-sm">
+              <strong>{boundary_tie.advancing_team.team_name}</strong> (
+              {boundary_tie.advancing_team.points} pts, {boundary_tie.advancing_team.total_ms} ms)
+              and <strong>{boundary_tie.eliminated_team.team_name}</strong> (
+              {boundary_tie.eliminated_team.points} pts, {boundary_tie.eliminated_team.total_ms} ms)
+              have identical score and time at the elimination cutoff.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                disabled={busy || phase !== 'finished'}
+                onClick={() =>
+                  void runAction(() =>
+                    rpc.adminBoundaryOverride(
+                      boundary_tie.advancing_team.team_id!,
+                      boundary_tie.eliminated_team.team_id!
+                    )
                   )
-                )
-              }
-              className="px-3 py-2 border-2 border-black bg-black text-white text-xs font-bold uppercase disabled:opacity-40"
-            >
-              ADVANCE {boundary_tie.advancing_team.team_name}
-            </button>
-            <button
-              type="button"
-              disabled={busy || phase !== 'finished'}
-              onClick={() =>
-                void runAction(() =>
-                  rpc.adminBoundaryOverride(
-                    boundary_tie.eliminated_team.team_id!,
-                    boundary_tie.advancing_team.team_id!
+                }
+              >
+                ADVANCE {boundary_tie.advancing_team.team_name}
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy || phase !== 'finished'}
+                onClick={() =>
+                  void runAction(() =>
+                    rpc.adminBoundaryOverride(
+                      boundary_tie.eliminated_team.team_id!,
+                      boundary_tie.advancing_team.team_id!
+                    )
                   )
-                )
-              }
-              className="px-3 py-2 border-2 border-black bg-white text-black text-xs font-bold uppercase disabled:opacity-40"
-            >
-              ADVANCE {boundary_tie.eliminated_team.team_name}
-            </button>
+                }
+              >
+                ADVANCE {boundary_tie.eliminated_team.team_name}
+              </Button>
+            </div>
           </div>
-        </div>
+        </Panel>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <div className="border-4 border-black bg-white p-4 space-y-3">
-          <p className="text-xs font-bold uppercase tracking-wider">CURRENT STATE</p>
-          <div className="font-display text-4xl uppercase">
-            {phase === 'lobby'
-              ? 'LOBBY'
-              : phase === 'finished'
-              ? config.final_revealed
-                ? 'FINAL REVEALED'
-                : 'FINISHED (HIDDEN)'
-              : `Q${config.current_question_no} // ${phase.toUpperCase()}`}
+        <Panel
+          label="FLOW CONTROL"
+          rightSlot={
+            <Badge tone={isSelfPaced ? 'amber' : config.auto_advance ? 'green' : 'neutral'}>
+              {isSelfPaced ? 'SELF-PACED' : config.auto_advance ? 'AUTO SYNC' : 'MANUAL'}
+            </Badge>
+          }
+        >
+          <div className="space-y-2.5">
+            {isLobbyStart ? (
+              <Button
+                type="button"
+                fullWidth
+                disabled={busy}
+                onClick={() => void runAction(() => rpc.adminStartRound(), 'Round started!')}
+                className="min-h-[52px]"
+              >
+                START ROUND
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                fullWidth
+                variant={config.paused ? 'safe' : 'primary'}
+                disabled={busy || !isRunningRound}
+                onClick={() => void runAction(() => rpc.adminSetPause(!config.paused))}
+                className="min-h-[52px]"
+              >
+                {config.paused ? 'RESUME FLOW' : 'PAUSE FLOW'}
+              </Button>
+            )}
+
+            {canOpenManualNext && (
+              <Button
+                type="button"
+                fullWidth
+                variant="secondary"
+                disabled={busy}
+                onClick={() =>
+                  void runAction(() => rpc.adminOpenQuestion(nextQNo, config.current_question_no))
+                }
+              >
+                MANUAL NEXT: OPEN Q{nextQNo}
+              </Button>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy || !canExtendOrEnd}
+                onClick={() => void runAction(() => rpc.adminExtend(15))}
+              >
+                +15 s (ALL)
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy || !canExtendOrEnd}
+                onClick={() => void runAction(() => rpc.adminExtend(30))}
+              >
+                +30 s (ALL)
+              </Button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {isSelfPaced ? (
+                <Button
+                  type="button"
+                  variant="danger"
+                  disabled={busy || !isRunningRound}
+                  className="col-span-2"
+                  onClick={() =>
+                    setConfirmState({
+                      title: 'END ROUND NOW?',
+                      message:
+                        'Ends the self-paced round immediately and marks unanswered questions as 0. Type END to confirm.',
+                      requireText: 'END',
+                      danger: true,
+                      action: () => rpc.adminEndRoundNow(),
+                    })
+                  }
+                >
+                  END ROUND NOW
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    type="button"
+                    variant="danger"
+                    disabled={busy || !canExtendOrEnd}
+                    onClick={() =>
+                      setConfirmState({
+                        title: 'END QUESTION NOW?',
+                        message:
+                          'Closes the current question immediately. Type END to confirm.',
+                        requireText: 'END',
+                        danger: true,
+                        action: () => rpc.adminEndQuestion(),
+                      })
+                    }
+                  >
+                    END NOW
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="danger"
+                    disabled={busy || !isRunningRound}
+                    onClick={() =>
+                      setConfirmState({
+                        title: 'SKIP TO NEXT NOW?',
+                        message:
+                          'Advances immediately to the next phase/question. Use only if the auto-flow stalled.',
+                        danger: true,
+                        action: () => rpc.adminSkipToNext(),
+                      })
+                    }
+                  >
+                    SKIP TO NEXT
+                  </Button>
+                </>
+              )}
+            </div>
           </div>
-          {phase === 'open' && (
-            <CountdownTimer
-              endsAt={config.question_ends_at}
-              durationS={config.question_duration_s}
+        </Panel>
+
+        <Panel label="LIVE TELEMETRY">
+          <div className="grid grid-cols-2 gap-4">
+            <Stat
+              label="UNITS ONLINE"
+              value={`${onlineTeams.length}/${activeTeams.length}`}
+              accent="amber"
+              sub={`Offline: ${activeTeams.length - onlineTeams.length}`}
             />
-          )}
-        </div>
-
-        <div className="border-4 border-black bg-white p-4 space-y-2">
-          <p className="text-xs font-bold uppercase tracking-wider">LIVE TELEMETRY</p>
-          <div className="grid grid-cols-2 gap-3 pt-1">
-            <div>
-              <p className="text-[11px] font-bold uppercase">ONLINE TEAMS</p>
-              <p className="font-display text-3xl">
-                {onlineTeams.length} / {activeTeams.length}
-              </p>
+            {isSelfPaced ? (
+              <Stat
+                label="UNITS FINISHED"
+                value={`${finishedCount}/${activeTeams.length}`}
+                accent="green"
+                sub={`${finishedCount} of ${activeTeams.length} teams finished`}
+              />
+            ) : (
+              <Stat
+                label="LOCKED IN"
+                value={`${lockedCount}/${activeTeams.length}`}
+                accent="green"
+                sub={`Not locked: ${not_locked_teams.length}`}
+              />
+            )}
+          </div>
+          {isSelfPaced && activeTeams.length > 0 && (
+            <div className="mt-3 pt-3 border-t border-[var(--border-hairline)] space-y-1">
+              <div className="flex justify-between font-mono-tech text-[10px] text-[var(--text-muted)]">
+                <span>OVERALL ROUND PROGRESS</span>
+                <span>{Math.round((finishedCount / activeTeams.length) * 100)}%</span>
+              </div>
+              <div className="h-2 bg-[var(--bg-console)] border border-[var(--border-hairline)]">
+                <div
+                  className="h-full bg-[var(--accent-green)] transition-all duration-300"
+                  style={{ width: `${Math.round((finishedCount / activeTeams.length) * 100)}%` }}
+                />
+              </div>
             </div>
-            <div>
-              <p className="text-[11px] font-bold uppercase">ANSWERED</p>
-              <p className="font-display text-3xl">
-                {lockedCount} / {activeTeams.length}
+          )}
+          {!isSelfPaced && config.current_question_no > 0 && not_locked_teams.length > 0 && (
+            <div className="mt-3 pt-3 border-t border-[var(--border-hairline)]">
+              <p className="font-mono-tech text-[10px] uppercase text-[var(--text-muted)] mb-1.5">
+                PENDING LOCKS:
               </p>
+              <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
+                {not_locked_teams.map((name) => (
+                  <Badge key={name} tone="neutral">
+                    {name}
+                  </Badge>
+                ))}
+              </div>
+            </div>
+          )}
+        </Panel>
+
+        <Panel label="MODE & SCORING SETTINGS">
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-2 gap-2 font-mono-tech text-xs">
+              <label className="space-y-1">
+                <span className="text-[10px] text-[var(--text-muted)]">FLOW MODE</span>
+                <select
+                  disabled={!isLobbyStart || busy}
+                  value={config.flow_mode ?? 'self_paced'}
+                  onChange={(e) =>
+                    void runAction(() =>
+                      rpc.adminUpdateScoringAndMode({
+                        flow_mode: e.target.value as 'self_paced' | 'synced',
+                      })
+                    )
+                  }
+                  className="w-full border border-[var(--border-hairline)] bg-[var(--bg-console)] px-2 py-1.5 text-xs disabled:opacity-50"
+                >
+                  <option value="self_paced">self_paced</option>
+                  <option value="synced">synced</option>
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[10px] text-[var(--text-muted)]">SCORING MODE</span>
+                <select
+                  disabled={!isLobbyStart || busy}
+                  value={config.scoring_mode ?? 'speed'}
+                  onChange={(e) =>
+                    void runAction(() =>
+                      rpc.adminUpdateScoringAndMode({
+                        scoring_mode: e.target.value as 'speed' | 'flat',
+                      })
+                    )
+                  }
+                  className="w-full border border-[var(--border-hairline)] bg-[var(--bg-console)] px-2 py-1.5 text-xs disabled:opacity-50"
+                >
+                  <option value="speed">speed (500–1000)</option>
+                  <option value="flat">flat (10 pts)</option>
+                </select>
+              </label>
+            </div>
+            <p className="font-mono-tech text-[10px] text-[var(--accent-amber)]">
+              Speed example: 10 s = 917 pts, 40 s = 667 pts
+            </p>
+            <div className="grid grid-cols-3 gap-2 font-mono-tech text-[10px]">
+              <label className="space-y-1">
+                <span className="text-[var(--text-muted)]">BASE PTS</span>
+                <input
+                  type="number"
+                  disabled={!isLobbyStart}
+                  value={basePtsInput}
+                  onChange={(e) => setBasePtsInput(Number(e.target.value))}
+                  className="w-full border border-[var(--border-hairline)] bg-[var(--bg-console)] px-2 py-1 text-xs disabled:opacity-50"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[var(--text-muted)]">BONUS MAX</span>
+                <input
+                  type="number"
+                  disabled={!isLobbyStart}
+                  value={bonusMaxInput}
+                  onChange={(e) => setBonusMaxInput(Number(e.target.value))}
+                  className="w-full border border-[var(--border-hairline)] bg-[var(--bg-console)] px-2 py-1 text-xs disabled:opacity-50"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[var(--text-muted)]">WINDOW (M)</span>
+                <input
+                  type="number"
+                  min={10}
+                  max={60}
+                  value={windowMinInput}
+                  onChange={(e) => setWindowMinInput(Number(e.target.value))}
+                  className="w-full border border-[var(--border-hairline)] bg-[var(--bg-console)] px-2 py-1 text-xs"
+                />
+              </label>
+            </div>
+            <Button
+              type="button"
+              fullWidth
+              variant="secondary"
+              disabled={busy}
+              onClick={() =>
+                void runAction(() =>
+                  rpc.adminUpdateScoringAndMode({
+                    base_points: isLobbyStart ? basePtsInput : undefined,
+                    speed_bonus_max: isLobbyStart ? bonusMaxInput : undefined,
+                    round_window_minutes: windowMinInput,
+                  })
+                )
+              }
+              className="min-h-[34px] py-1"
+            >
+              SAVE SCORING / WINDOW
+            </Button>
+            <label className="flex items-center justify-between font-mono-tech text-xs cursor-pointer">
+              <span>SHOW LEADERBOARD DURING ROUND</span>
+              <input
+                type="checkbox"
+                checked={Boolean(config.show_leaderboard_during_round)}
+                onChange={(e) =>
+                  void runAction(() =>
+                    rpc.adminUpdateScoringAndMode({
+                      show_leaderboard_during_round: e.target.checked,
+                    })
+                  )
+                }
+                className="w-4 h-4 accent-[var(--accent-amber)]"
+              />
+            </label>
+            {!isSelfPaced && (
+              <>
+                <div className="grid grid-cols-3 gap-2 pt-1 font-mono-tech text-[10px]">
+                  <label className="space-y-1">
+                    <span className="text-[var(--text-muted)]">REVEAL</span>
+                    <input
+                      type="number"
+                      min={3}
+                      max={30}
+                      value={revealInput}
+                      onChange={(e) => setRevealInput(Number(e.target.value))}
+                      className="w-full border border-[var(--border-hairline)] bg-[var(--bg-console)] px-2 py-1 text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[var(--text-muted)]">GAP</span>
+                    <input
+                      type="number"
+                      min={2}
+                      max={15}
+                      value={gapInput}
+                      onChange={(e) => setGapInput(Number(e.target.value))}
+                      className="w-full border border-[var(--border-hairline)] bg-[var(--bg-console)] px-2 py-1 text-xs"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[var(--text-muted)]">MIN OPEN</span>
+                    <input
+                      type="number"
+                      min={5}
+                      max={30}
+                      value={minOpenInput}
+                      onChange={(e) => setMinOpenInput(Number(e.target.value))}
+                      className="w-full border border-[var(--border-hairline)] bg-[var(--bg-console)] px-2 py-1 text-xs"
+                    />
+                  </label>
+                </div>
+                <Button
+                  type="button"
+                  fullWidth
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() =>
+                    void runAction(() =>
+                      rpc.adminUpdateFlowSettings({
+                        reveal_seconds: revealInput,
+                        gap_seconds: gapInput,
+                        min_open_seconds: minOpenInput,
+                      })
+                    )
+                  }
+                  className="min-h-[34px] py-1"
+                >
+                  SAVE SYNCED TIMINGS
+                </Button>
+              </>
+            )}
+            <div className="flex items-center justify-between gap-2 font-mono-tech text-xs pt-1 border-t border-[var(--border-hairline)]">
+              <span>DURATION / ELIM</span>
+              <div className="flex gap-1.5">
+                <input
+                  type="number"
+                  min={10}
+                  max={600}
+                  value={durationInput}
+                  onChange={(e) => setDurationInput(Number(e.target.value))}
+                  className="w-16 border border-[var(--border-hairline)] bg-[var(--bg-console)] px-2 py-1 text-xs"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={elimInput}
+                  onChange={(e) => setElimInput(Number(e.target.value))}
+                  className="w-14 border border-[var(--border-hairline)] bg-[var(--bg-console)] px-2 py-1 text-xs"
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() =>
+                    void runAction(() =>
+                      rpc.adminSetOption({ duration_s: durationInput, eliminate_count: elimInput })
+                    )
+                  }
+                  className="min-h-[34px] py-1 px-2.5"
+                >
+                  SAVE
+                </Button>
+              </div>
             </div>
           </div>
-          <p className="text-xs">
-            Offline active teams: {activeTeams.length - onlineTeams.length}
-          </p>
-        </div>
+        </Panel>
+      </div>
 
-        <div className="border-4 border-black bg-white p-4 space-y-2">
-          <p className="text-xs font-bold uppercase tracking-wider">PRIMARY CONTROLS</p>
-          <div className="grid grid-cols-2 gap-2">
-            <button
+      {current_question && (
+        <Panel
+          label={`HOST SCENARIO PREVIEW // Q${String(current_question.question_no).padStart(2, '0')}`}
+          rightSlot={<Badge tone="green">KEY: {current_question.correct_option}</Badge>}
+        >
+          <p className="text-base font-semibold mb-3">{current_question.body}</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-mono-tech">
+            {(['A', 'B', 'C', 'D'] as const).map((opt) => {
+              const field = `option_${opt.toLowerCase()}` as keyof typeof current_question;
+              const isKey = current_question.correct_option === opt;
+              return (
+                <div
+                  key={opt}
+                  className={`p-2.5 border ${
+                    isKey
+                      ? 'border-[var(--accent-green)] bg-[var(--accent-green)]/12 text-[var(--accent-green)] font-bold'
+                      : 'border-[var(--border-hairline)] bg-[var(--bg-console)] text-[var(--text-muted)]'
+                  }`}
+                >
+                  {opt}. {String(current_question[field])}
+                </div>
+              );
+            })}
+          </div>
+        </Panel>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <Panel
+          label="LEADERBOARD"
+          rightSlot={
+            <label className="flex items-center gap-1.5 font-mono-tech text-[11px] text-[var(--text-muted)]">
+              <input
+                type="checkbox"
+                checked={includeTestExport}
+                onChange={(e) => setIncludeTestExport(e.target.checked)}
+                className="accent-[var(--accent-amber)]"
+              />
+              INCLUDE TEST
+            </label>
+          }
+        >
+          <div className="space-y-3">
+            <Table headers={['RANK', 'TEAM', 'PTS', 'STATUS']} maxHeightClass="max-h-64">
+              {sortedLeaderboard.map((t) => (
+                <tr key={t.id}>
+                  <td className="px-3 py-2 font-bold text-[var(--accent-amber)]">
+                    #{t.rank ?? '-'}
+                  </td>
+                  <td className="px-3 py-2 font-bold">{t.team_name}</td>
+                  <td className="px-3 py-2 tabular-nums">{t.points}</td>
+                  <td className="px-3 py-2">
+                    <Badge tone={t.online ? 'green' : 'neutral'}>
+                      {t.online ? 'ONLINE' : 'OFFLINE'}
+                    </Badge>
+                  </td>
+                </tr>
+              ))}
+            </Table>
+            <div className="grid grid-cols-3 gap-2">
+              <Button type="button" variant="secondary" onClick={() => void handleExportLeaderboard()}>
+                CSV: BOARD
+              </Button>
+              <Button type="button" variant="secondary" onClick={() => void handleExportAnswers()}>
+                CSV: ANSWERS
+              </Button>
+              <Button type="button" variant="secondary" onClick={() => void handleExportLog()}>
+                CSV: LOG
+              </Button>
+            </div>
+          </div>
+        </Panel>
+
+        <Panel label="DANGER ZONE" className="border-[var(--accent-red)]/60">
+          <div className="space-y-2.5">
+            {isSelfPaced && (
+              <Button
+                type="button"
+                fullWidth
+                variant="safe"
+                disabled={busy || !canOpenResults}
+                onClick={() =>
+                  void runAction(() => rpc.adminOpenResults(), 'Results opened to teams.')
+                }
+              >
+                OPEN RESULTS TO TEAMS
+              </Button>
+            )}
+            <Button
               type="button"
-              disabled={busy || !canOpenNext}
-              onClick={() =>
-                void runAction(() => rpc.adminOpenQuestion(nextQNo, config.current_question_no))
-              }
-              className="col-span-2 py-3 bg-black text-white font-display text-xl uppercase tracking-wider border-2 border-black disabled:opacity-30"
-            >
-              {config.current_question_no === 0
-                ? 'OPEN QUESTION 1'
-                : `NEXT: OPEN Q${nextQNo}`}
-            </button>
-            <button
-              type="button"
-              disabled={busy || !canExtendOrEnd}
-              onClick={() => void runAction(() => rpc.adminExtend(15))}
-              className="py-2.5 bg-white text-black font-bold text-xs uppercase border-2 border-black disabled:opacity-30"
-            >
-              +15 s
-            </button>
-            <button
-              type="button"
-              disabled={busy || !canExtendOrEnd}
-              onClick={() => void runAction(() => rpc.adminExtend(30))}
-              className="py-2.5 bg-white text-black font-bold text-xs uppercase border-2 border-black disabled:opacity-30"
-            >
-              +30 s
-            </button>
-            <button
-              type="button"
-              disabled={busy || !canExtendOrEnd}
-              onClick={() =>
-                setConfirmState({
-                  title: 'END QUESTION NOW?',
-                  message:
-                    'This closes the current question immediately. Teams that have not locked will score 0.',
-                  action: () => rpc.adminEndQuestion(),
-                })
-              }
-              className="col-span-2 py-2.5 bg-white text-black font-bold text-xs uppercase border-2 border-black disabled:opacity-30"
-            >
-              END NOW
-            </button>
-            <button
-              type="button"
+              fullWidth
+              variant="danger"
               disabled={busy || !canFinish}
               onClick={() =>
                 setConfirmState({
                   title: 'FINISH QUIZ?',
-                  message: `This finalizes scores and marks the bottom ${config.eliminate_count} active teams as eliminated.`,
+                  message: `Finalizes scores and marks bottom ${config.eliminate_count} active teams as eliminated. Type END to confirm.`,
+                  requireText: 'END',
+                  danger: true,
                   action: () => rpc.adminFinish(),
                 })
               }
-              className="py-2.5 bg-black text-white font-bold text-xs uppercase border-2 border-black disabled:opacity-30"
             >
-              FINISH QUIZ
-            </button>
-            <button
+              FINISH QUIZ (LOCK FINAL RANKS)
+            </Button>
+            <Button
               type="button"
+              fullWidth
+              variant="primary"
               disabled={busy || !canReveal}
               onClick={() =>
                 setConfirmState({
@@ -286,235 +751,49 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                   action: () => rpc.adminRevealFinal(),
                 })
               }
-              className="py-2.5 bg-black text-white font-bold text-xs uppercase border-2 border-black disabled:opacity-30"
             >
               REVEAL ELIMINATIONS
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {current_question && (
-        <div className="border-4 border-black bg-white p-4 space-y-2">
-          <div className="flex items-center justify-between border-b-2 border-black pb-2">
-            <span className="font-display text-2xl uppercase">
-              QUESTION {current_question.question_no} (HOST VIEW)
-            </span>
-            <span className="bg-black text-white px-2.5 py-1 text-xs font-bold uppercase">
-              KEY: {current_question.correct_option}
-            </span>
-          </div>
-          <p className="text-sm font-bold">{current_question.body}</p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-            {(['A', 'B', 'C', 'D'] as const).map((opt) => {
-              const field = `option_${opt.toLowerCase()}` as keyof typeof current_question;
-              const isKey = current_question.correct_option === opt;
-              return (
-                <div
-                  key={opt}
-                  className={`p-2 border-2 border-black ${
-                    isKey ? 'bg-black text-white font-bold' : 'bg-white'
-                  }`}
-                >
-                  {opt}. {String(current_question[field])}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {config.current_question_no > 0 && (
-        <div className="border-4 border-black bg-white p-4">
-          <p className="text-xs font-bold uppercase tracking-wider mb-2">
-            NOT YET LOCKED FOR Q{config.current_question_no} ({not_locked_teams.length})
-          </p>
-          {not_locked_teams.length === 0 ? (
-            <p className="text-xs font-bold">ALL ACTIVE TEAMS HAVE LOCKED.</p>
-          ) : (
-            <div className="flex flex-wrap gap-1.5">
-              {not_locked_teams.map((name) => (
-                <span key={name} className="border border-black px-2 py-0.5 text-xs font-bold">
-                  {name}
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="border-4 border-black bg-white p-4 space-y-3">
-          <p className="text-xs font-bold uppercase tracking-wider">LIVE OPTIONS</p>
-          <label className="flex items-center justify-between text-xs font-bold border-b border-black pb-2">
-            <span>SHOW LEADERBOARD TO TEAMS</span>
-            <input
-              type="checkbox"
-              checked={config.show_leaderboard_to_teams}
-              onChange={(e) =>
-                void runAction(() => rpc.adminSetOption({ show_leaderboard: e.target.checked }))
+            </Button>
+            <Button
+              type="button"
+              fullWidth
+              variant="danger"
+              disabled={busy}
+              onClick={() =>
+                setConfirmState({
+                  title: 'RESET EVENT DATA',
+                  message:
+                    'Deletes ALL answers, scores, and round logs, and resets all teams back to LOBBY. Teams and questions are kept. Type RESET to confirm.',
+                  confirmLabel: 'RESET EVENT',
+                  submittingLabel: 'RESETTING...',
+                  successMessage: 'Event reset to LOBBY',
+                  requireText: 'RESET',
+                  danger: true,
+                  action: () => rpc.adminResetEvent('RESET'),
+                })
               }
-              className="w-4 h-4 accent-black"
-            />
-          </label>
-          <label className="flex items-center justify-between text-xs font-bold border-b border-black pb-2">
-            <span>AUTO-LOCK SELECTED ON TIMEOUT</span>
-            <input
-              type="checkbox"
-              checked={config.auto_lock_on_timeout}
-              onChange={(e) =>
-                void runAction(() => rpc.adminSetOption({ auto_lock: e.target.checked }))
-              }
-              className="w-4 h-4 accent-black"
-            />
-          </label>
-          <div className="flex items-center justify-between gap-2 text-xs font-bold">
-            <span>NEXT QUESTION DURATION (SEC)</span>
-            <div className="flex gap-1">
-              <input
-                type="number"
-                min={10}
-                max={600}
-                value={durationInput}
-                onChange={(e) => setDurationInput(Number(e.target.value))}
-                className="w-20 border-2 border-black px-2 py-1 text-xs"
-              />
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  void runAction(() => rpc.adminSetOption({ duration_s: durationInput }))
-                }
-                className="px-2.5 py-1 bg-black text-white text-xs font-bold uppercase"
-              >
-                SAVE
-              </button>
-            </div>
-          </div>
-          <div className="flex items-center justify-between gap-2 text-xs font-bold">
-            <span>ELIMINATE BOTTOM N TEAMS</span>
-            <div className="flex gap-1">
-              <input
-                type="number"
-                min={0}
-                max={100}
-                value={elimInput}
-                onChange={(e) => setElimInput(Number(e.target.value))}
-                className="w-20 border-2 border-black px-2 py-1 text-xs"
-              />
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  void runAction(() => rpc.adminSetOption({ eliminate_count: elimInput }))
-                }
-                className="px-2.5 py-1 bg-black text-white text-xs font-bold uppercase"
-              >
-                SAVE
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div className="border-4 border-black bg-white p-4 space-y-3">
-          <p className="text-xs font-bold uppercase tracking-wider">EXPORTS & RECOVERY</p>
-          <label className="flex items-center gap-2 text-xs font-bold">
-            <input
-              type="checkbox"
-              checked={includeTestExport}
-              onChange={(e) => setIncludeTestExport(e.target.checked)}
-              className="w-4 h-4 accent-black"
-            />
-            INCLUDE TEST TEAMS IN EXPORTS
-          </label>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <button
-              type="button"
-              onClick={() => void handleExportLeaderboard()}
-              className="py-2 px-3 border-2 border-black bg-white text-xs font-bold uppercase hover:bg-neutral-100"
             >
-              LEADERBOARD CSV
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleExportAnswers()}
-              className="py-2 px-3 border-2 border-black bg-white text-xs font-bold uppercase hover:bg-neutral-100"
-            >
-              ANSWERS CSV
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleExportLog()}
-              className="py-2 px-3 border-2 border-black bg-white text-xs font-bold uppercase hover:bg-neutral-100"
-            >
-              EVENT LOG CSV
-            </button>
+              RESET EVENT (REHEARSAL)
+            </Button>
           </div>
-          <div className="border-t-2 border-black pt-3">
-            <button
-              type="button"
-              onClick={() => {
-                setResetText('');
-                setResetPromptOpen(true);
-              }}
-              className="w-full py-2.5 border-2 border-black bg-white text-red-600 font-bold text-xs uppercase hover:bg-neutral-100"
-            >
-              RESET EVENT (REHEARSAL / CLEAR ANSWERS)
-            </button>
-          </div>
-        </div>
+        </Panel>
       </div>
 
       <ConfirmDialog
         open={Boolean(confirmState)}
         title={confirmState?.title || ''}
         message={confirmState?.message || ''}
+        confirmLabel={confirmState?.confirmLabel}
+        submittingLabel={confirmState?.submittingLabel}
+        requireText={confirmState?.requireText}
+        danger={confirmState?.danger}
         onCancel={() => setConfirmState(null)}
-        onConfirm={() => {
-          const act = confirmState?.action;
-          setConfirmState(null);
-          if (act) void runAction(act);
+        onConfirm={async () => {
+          if (confirmState) {
+            await runModalAction(confirmState.action, confirmState.successMessage);
+          }
         }}
       />
-
-      {resetPromptOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white border-4 border-black p-5 space-y-4">
-            <h2 className="font-display text-2xl uppercase">RESET EVENT DATA</h2>
-            <p className="text-xs">
-              This deletes ALL answers and resets the quiz to LOBBY. Teams and questions are kept.
-              Type <strong>RESET</strong> to confirm.
-            </p>
-            <input
-              type="text"
-              value={resetText}
-              onChange={(e) => setResetText(e.target.value)}
-              placeholder="Type RESET"
-              className="w-full border-2 border-black px-3 py-2 text-sm font-bold uppercase"
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setResetPromptOpen(false)}
-                className="px-4 py-2 border-2 border-black text-xs font-bold uppercase"
-              >
-                CANCEL
-              </button>
-              <button
-                type="button"
-                disabled={resetText.trim() !== 'RESET'}
-                onClick={() => {
-                  setResetPromptOpen(false);
-                  void runAction(() => rpc.adminResetEvent('RESET'));
-                }}
-                className="px-4 py-2 border-2 border-black bg-black text-white text-xs font-bold uppercase disabled:opacity-30"
-              >
-                CONFIRM RESET
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

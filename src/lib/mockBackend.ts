@@ -1,29 +1,49 @@
+import { calculateSpeedPoints } from './scoring';
 import type {
   AdminDashboardResponse,
   AdminQuestionDetail,
   AdminTeamRow,
   CurrentQuestionResponse,
   FinalResultResponse,
+  FlowMode,
+  FlowPhase,
   GamePhase,
   LeaderboardEntry,
   LeaderboardResponse,
+  MissionBoardRow,
   OptionLetter,
   PublicStateResponse,
+  RoundReviewItem,
+  ScoringMode,
   SubmitAnswerResponse,
+  TeamProgressStatus,
   TeamStateResponse,
 } from './types';
 import type { ParsedQuestionRow, ParsedTeamRow } from './csv';
 
-const MOCK_STORAGE_KEY = 'the_instinct_mock_state_v1';
+const MOCK_STORAGE_KEY = 'the_instinct_mock_state_v2';
 
 interface MockAnswer {
   team_id: string;
   question_no: number;
-  selected_option: OptionLetter;
+  selected_option: OptionLetter | null;
   submitted_at: string;
   response_ms: number;
   is_correct: boolean;
+  is_unanswered?: boolean;
   points: number;
+}
+
+interface MockTeamProgress {
+  team_id: string;
+  question_order: number[];
+  current_index: number;
+  question_started_at: string | null;
+  question_ends_at: string | null;
+  extra_ms: number;
+  status: TeamProgressStatus;
+  started_at: string | null;
+  finished_at: string | null;
 }
 
 interface MockTeam {
@@ -52,10 +72,30 @@ interface MockDb {
   config: {
     id: number;
     status: 'lobby' | 'question_open' | 'finished';
+    flow_mode: FlowMode;
+    scoring_mode: ScoringMode;
+    base_points: number;
+    speed_bonus_max: number;
+    round_window_minutes: number;
+    transition_ms: number;
+    show_leaderboard_during_round: boolean;
+    results_open: boolean;
+    round_started_at: string | null;
+    round_ends_at: string | null;
+    paused_at: string | null;
+    flow_phase: FlowPhase;
     current_question_no: number;
     question_started_at: string | null;
     question_ends_at: string | null;
+    phase_ends_at: string | null;
     question_duration_s: number;
+    reveal_seconds: number;
+    gap_seconds: number;
+    min_open_seconds: number;
+    auto_advance: boolean;
+    early_close_when_all_locked: boolean;
+    paused: boolean;
+    paused_remaining_ms: number | null;
     grace_ms: number;
     eliminate_count: number;
     auto_lock_on_timeout: boolean;
@@ -64,7 +104,8 @@ interface MockDb {
     updated_at: string;
   };
   teams: MockTeam[];
-  questions: AdminQuestionDetail[];
+  team_progress: MockTeamProgress[];
+  questions: (AdminQuestionDetail & { is_void?: boolean })[];
   answers: MockAnswer[];
   event_log: MockEventLog[];
   admin_signed_in: boolean;
@@ -121,10 +162,30 @@ function createInitialDb(): MockDb {
     config: {
       id: 1,
       status: 'lobby',
+      flow_mode: 'self_paced',
+      scoring_mode: 'speed',
+      base_points: 500,
+      speed_bonus_max: 500,
+      round_window_minutes: 20,
+      transition_ms: 1500,
+      show_leaderboard_during_round: false,
+      results_open: false,
+      round_started_at: null,
+      round_ends_at: null,
+      paused_at: null,
+      flow_phase: 'lobby',
       current_question_no: 0,
       question_started_at: null,
       question_ends_at: null,
+      phase_ends_at: null,
       question_duration_s: 60,
+      reveal_seconds: 8,
+      gap_seconds: 4,
+      min_open_seconds: 10,
+      auto_advance: true,
+      early_close_when_all_locked: true,
+      paused: false,
+      paused_remaining_ms: null,
       grace_ms: 1500,
       eliminate_count: 2,
       auto_lock_on_timeout: false,
@@ -186,6 +247,7 @@ function createInitialDb(): MockDb {
         is_test: false,
       },
     ],
+    team_progress: [],
     questions: fullQuestions,
     answers: [],
     event_log: [],
@@ -212,12 +274,40 @@ function saveDb(db: MockDb): void {
 }
 
 function getPhase(db: MockDb): GamePhase {
-  if (db.config.status === 'lobby') return 'lobby';
-  if (db.config.status === 'finished') return 'finished';
-  if (db.config.question_ends_at && Date.now() <= Date.parse(db.config.question_ends_at)) {
+  if (db.config.flow_phase === 'lobby' || db.config.status === 'lobby') return 'lobby';
+  if (db.config.flow_phase === 'finished' || db.config.status === 'finished') return 'finished';
+  if (
+    db.config.flow_phase === 'open' &&
+    (db.config.paused || (db.config.question_ends_at && Date.now() <= Date.parse(db.config.question_ends_at)))
+  ) {
     return 'open';
   }
   return 'closed';
+}
+
+function getActiveLockSummary(db: MockDb, qNo: number) {
+  const active = db.teams.filter(
+    (t) =>
+      t.status === 'active' &&
+      !t.is_test &&
+      t.last_seen_at &&
+      Date.now() - Date.parse(t.last_seen_at) <= 20000
+  );
+  const lockedAll =
+    qNo > 0
+      ? db.answers.filter((a) => {
+          const t = db.teams.find((tm) => tm.id === a.team_id);
+          return a.question_no === qNo && t?.status === 'active' && !t.is_test;
+        }).length
+      : 0;
+  const lockedActive = active.filter((t) =>
+    db.answers.some((a) => a.team_id === t.id && a.question_no === qNo)
+  ).length;
+  return {
+    active_count: active.length,
+    locked_count: lockedAll,
+    all_active_locked: active.length >= 1 && lockedActive === active.length,
+  };
 }
 
 function getClosedCount(db: MockDb): number {
@@ -227,15 +317,163 @@ function getClosedCount(db: MockDb): number {
   return db.config.current_question_no;
 }
 
+function genOrder(): number[] {
+  const arr = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function ensureProgress(db: MockDb, teamId: string): MockTeamProgress {
+  let tp = db.team_progress.find((p) => p.team_id === teamId);
+  if (!tp) {
+    tp = {
+      team_id: teamId,
+      question_order: genOrder(),
+      current_index: 0,
+      question_started_at: null,
+      question_ends_at: null,
+      extra_ms: 0,
+      status: 'not_started',
+      started_at: null,
+      finished_at: null,
+    };
+    db.team_progress.push(tp);
+  }
+  return tp;
+}
+
+function finalizeMockRound(db: MockDb) {
+  if (db.config.status === 'finished') return;
+  const lb = computeLeaderboard(db, false);
+  const elim = lb.length < db.config.eliminate_count + 1 ? 0 : db.config.eliminate_count;
+  const cutoff = lb.length - elim;
+  lb.forEach((entry) => {
+    const t = db.teams.find((tm) => tm.id === entry.team_id);
+    if (t) {
+      t.final_rank = entry.rank;
+      t.eliminated = elim > 0 && entry.rank > cutoff;
+    }
+  });
+  db.config.status = 'finished';
+  db.config.flow_phase = 'finished';
+  db.config.phase_ends_at = null;
+  db.config.paused = false;
+  db.config.paused_at = null;
+  db.config.paused_remaining_ms = null;
+}
+
+function advanceTeamLazy(db: MockDb, teamId: string, now: number) {
+  if (
+    db.config.flow_mode !== 'self_paced' ||
+    db.config.status !== 'question_open' ||
+    db.config.paused
+  ) {
+    return;
+  }
+  const tp = ensureProgress(db, teamId);
+  const durMs = db.config.question_duration_s * 1000;
+  const roundEnds = db.config.round_ends_at ? Date.parse(db.config.round_ends_at) : null;
+
+  if (roundEnds !== null && now >= roundEnds) {
+    if (tp.status !== 'finished' && tp.status !== 'timed_out') {
+      for (let idx = Math.max(1, tp.current_index); idx <= 15; idx++) {
+        const qNo = tp.question_order[idx - 1];
+        if (!db.answers.some((a) => a.team_id === teamId && a.question_no === qNo)) {
+          db.answers.push({
+            team_id: teamId,
+            question_no: qNo,
+            selected_option: null,
+            submitted_at: new Date(now).toISOString(),
+            response_ms: durMs,
+            is_correct: false,
+            is_unanswered: true,
+            points: 0,
+          });
+        }
+      }
+      tp.status = 'timed_out';
+      tp.current_index = 16;
+      tp.finished_at = new Date(now).toISOString();
+    }
+  } else if (tp.status === 'in_progress' && tp.current_index >= 1 && tp.current_index <= 15) {
+    while (
+      tp.status === 'in_progress' &&
+      tp.current_index >= 1 &&
+      tp.current_index <= 15 &&
+      tp.question_ends_at &&
+      now > Date.parse(tp.question_ends_at) + db.config.grace_ms
+    ) {
+      const qNo = tp.question_order[tp.current_index - 1];
+      if (!db.answers.some((a) => a.team_id === teamId && a.question_no === qNo)) {
+        db.answers.push({
+          team_id: teamId,
+          question_no: qNo,
+          selected_option: null,
+          submitted_at: new Date(now).toISOString(),
+          response_ms: durMs,
+          is_correct: false,
+          is_unanswered: true,
+          points: 0,
+        });
+      }
+      if (tp.current_index >= 15) {
+        tp.status = 'finished';
+        tp.current_index = 16;
+        tp.finished_at = new Date(now).toISOString();
+      } else {
+        const nextStart = Date.parse(tp.question_ends_at) + db.config.grace_ms;
+        tp.current_index += 1;
+        tp.question_started_at = new Date(nextStart).toISOString();
+        tp.question_ends_at = new Date(nextStart + durMs).toISOString();
+      }
+    }
+  }
+
+  const activeNonTest = db.teams.filter((t) => t.status === 'active' && !t.is_test);
+  if (
+    activeNonTest.length > 0 &&
+    activeNonTest.every((t) => {
+      const p = db.team_progress.find((pr) => pr.team_id === t.id);
+      return p && (p.status === 'finished' || p.status === 'timed_out');
+    })
+  ) {
+    finalizeMockRound(db);
+  }
+}
+
 function computeLeaderboard(db: MockDb, includeTest = false): LeaderboardEntry[] {
   const closed = getClosedCount(db);
+  const durMs = db.config.question_duration_s * 1000;
   const rows = db.teams
     .filter((t) => t.status === 'active' && (includeTest || !t.is_test))
     .map((t) => {
-      const ans = db.answers.filter((a) => a.team_id === t.id && a.question_no <= closed);
-      const points = ans.reduce((sum, a) => sum + a.points, 0);
+      const ans = db.answers.filter(
+        (a) =>
+          a.team_id === t.id &&
+          (db.config.flow_mode === 'self_paced' || a.question_no <= closed)
+      );
+      const points = ans.reduce((sum, a) => {
+        const q = db.questions.find((qq) => qq.question_no === a.question_no);
+        return (
+          sum +
+          calculateSpeedPoints({
+            isCorrect: a.is_correct,
+            isVoid: Boolean(q?.is_void),
+            isUnanswered: Boolean(a.is_unanswered),
+            responseMs: a.response_ms,
+            durationMs: durMs,
+            scoringMode: db.config.scoring_mode,
+            basePoints: db.config.base_points,
+            speedBonusMax: db.config.speed_bonus_max,
+          })
+        );
+      }, 0);
       const answeredMs = ans.reduce((sum, a) => sum + a.response_ms, 0);
-      const missingMs = Math.max(0, closed - ans.length) * 60000;
+      const missingMs =
+        db.config.flow_mode === 'self_paced' ? 0 : Math.max(0, closed - ans.length) * durMs;
       return {
         team_id: t.id,
         team_name: t.team_name,
@@ -253,15 +491,21 @@ function computeLeaderboard(db: MockDb, includeTest = false): LeaderboardEntry[]
     return a.team_name.localeCompare(b.team_name);
   });
 
-  return rows.map((r, idx) => ({
-    rank: r.final_rank ?? idx + 1,
-    team_id: r.team_id,
-    team_name: r.team_name,
-    points: r.points,
-    total_ms: r.total_ms,
-    is_test: r.is_test,
-    eliminated: r.eliminated,
-  }));
+  return rows.map((r, idx) => {
+    const isTied = rows.some(
+      (other, oIdx) => oIdx !== idx && other.points === r.points && other.total_ms === r.total_ms
+    );
+    return {
+      rank: r.final_rank ?? idx + 1,
+      team_id: r.team_id,
+      team_name: r.team_name,
+      points: r.points,
+      total_ms: r.total_ms,
+      is_test: r.is_test,
+      eliminated: r.eliminated,
+      is_tied: isTied,
+    };
+  });
 }
 
 function normalizeCode(code: string): string {
@@ -362,33 +606,140 @@ export const mockRpc = {
     return { ok: true, server_now: new Date().toISOString() };
   },
 
-  get_state(token: string): TeamStateResponse {
+  team_begin_mission(token: string) {
+    const db = loadDb();
+    const now = Date.now();
+    const team = db.teams.find((t) => t.session_token === token && t.status === 'active');
+    if (!team) return { ok: false, error: 'SESSION_REPLACED', server_now: new Date(now).toISOString() };
+    if (db.config.flow_mode !== 'self_paced' || db.config.status !== 'question_open') {
+      return { ok: false, error: 'ROUND_NOT_ACTIVE', server_now: new Date(now).toISOString() };
+    }
+    if (db.config.paused) {
+      return { ok: false, error: 'PAUSED', server_now: new Date(now).toISOString() };
+    }
+    const tp = ensureProgress(db, team.id);
+    if (tp.status === 'not_started') {
+      tp.status = 'in_progress';
+      tp.current_index = 1;
+      tp.started_at = new Date(now).toISOString();
+      tp.question_started_at = new Date(now).toISOString();
+      tp.question_ends_at = new Date(now + db.config.question_duration_s * 1000).toISOString();
+      saveDb(db);
+    }
+    return { ok: true, server_now: new Date(now).toISOString() };
+  },
+
+  team_advance(token: string) {
+    const db = loadDb();
+    const now = Date.now();
+    const team = db.teams.find((t) => t.session_token === token && t.status === 'active');
+    if (!team) return { ok: false, error: 'SESSION_REPLACED', server_now: new Date(now).toISOString() };
+    advanceTeamLazy(db, team.id, now);
+    saveDb(db);
+    return { ok: true, server_now: new Date(now).toISOString() };
+  },
+
+  get_round_review(token: string): { ok: boolean; error?: string; items?: RoundReviewItem[]; server_now: string } {
     const db = loadDb();
     const team = db.teams.find((t) => t.session_token === token && t.status === 'active');
     if (!team) return { ok: false, error: 'SESSION_REPLACED', server_now: new Date().toISOString() };
+    if (db.config.status !== 'finished' || (db.config.flow_mode === 'self_paced' && !db.config.results_open)) {
+      return { ok: false, error: 'RESULTS_NOT_OPEN', server_now: new Date().toISOString() };
+    }
+    const tp = ensureProgress(db, team.id);
+    const durMs = db.config.question_duration_s * 1000;
+    const items: RoundReviewItem[] = tp.question_order.map((qNo, idx) => {
+      const q = db.questions.find((qq) => qq.question_no === qNo)!;
+      const a = db.answers.find((aa) => aa.team_id === team.id && aa.question_no === qNo);
+      const responseMs = a?.response_ms ?? durMs;
+      const isUnanswered = a ? Boolean(a.is_unanswered) : true;
+      const isCorrect = a ? a.is_correct : false;
+      return {
+        display_no: idx + 1,
+        question_no: q.question_no,
+        body: q.body,
+        is_void: Boolean(q.is_void),
+        selected_option: a?.selected_option ?? null,
+        correct_option: q.correct_option,
+        explanation: q.explanation,
+        is_correct: isCorrect,
+        is_unanswered: isUnanswered,
+        response_ms: responseMs,
+        points: calculateSpeedPoints({
+          isCorrect,
+          isVoid: Boolean(q.is_void),
+          isUnanswered,
+          responseMs,
+          durationMs: durMs,
+          scoringMode: db.config.scoring_mode,
+          basePoints: db.config.base_points,
+          speedBonusMax: db.config.speed_bonus_max,
+        }),
+      };
+    });
+    return { ok: true, items, server_now: new Date().toISOString() };
+  },
+
+  get_state(token: string): TeamStateResponse {
+    const db = loadDb();
+    const now = Date.now();
+    const team = db.teams.find((t) => t.session_token === token && t.status === 'active');
+    if (!team) return { ok: false, error: 'SESSION_REPLACED', server_now: new Date().toISOString() };
+    if (db.config.flow_mode === 'self_paced' && db.config.status === 'question_open') {
+      advanceTeamLazy(db, team.id, now);
+      saveDb(db);
+    }
+    const tp = ensureProgress(db, team.id);
     const phase = getPhase(db);
-    const closed = getClosedCount(db);
     const lb = computeLeaderboard(db, false);
     const mine = lb.find((e) => e.team_id === team.id);
     const locked = db.answers.find(
       (a) => a.team_id === team.id && a.question_no === db.config.current_question_no
     );
-    const myPoints = db.answers
-      .filter((a) => a.team_id === team.id && a.question_no <= closed)
-      .reduce((s, a) => s + a.points, 0);
+    const myPoints = mine?.points ?? 0;
+    const hideSelfPacedPoints =
+      db.config.flow_mode === 'self_paced' &&
+      db.config.status !== 'finished' &&
+      !db.config.show_leaderboard_during_round;
 
+    const lockSummary = getActiveLockSummary(db, db.config.current_question_no);
     return {
       ok: true,
+      flow_mode: db.config.flow_mode,
+      scoring_mode: db.config.scoring_mode,
+      base_points: db.config.base_points,
+      speed_bonus_max: db.config.speed_bonus_max,
       phase,
-      current_question_no: db.config.current_question_no,
-      question_ends_at: db.config.question_ends_at,
+      flow_phase: db.config.flow_phase,
+      current_question_no:
+        db.config.flow_mode === 'self_paced' && tp.current_index >= 1 && tp.current_index <= 15
+          ? tp.current_index
+          : db.config.current_question_no,
+      question_ends_at:
+        db.config.flow_mode === 'self_paced' ? tp.question_ends_at : db.config.question_ends_at,
+      question_started_at:
+        db.config.flow_mode === 'self_paced'
+          ? tp.question_started_at
+          : db.config.question_started_at,
+      round_started_at: db.config.round_started_at,
+      round_ends_at: db.config.round_ends_at,
+      round_window_minutes: db.config.round_window_minutes,
+      phase_ends_at: db.config.phase_ends_at,
       question_duration_s: db.config.question_duration_s,
+      reveal_seconds: db.config.reveal_seconds,
+      gap_seconds: db.config.gap_seconds,
+      auto_advance: db.config.auto_advance,
+      paused: db.config.paused,
+      paused_remaining_ms: db.config.paused_remaining_ms,
       grace_ms: db.config.grace_ms,
       server_now: new Date().toISOString(),
       team_id: team.id,
       team_name: team.team_name,
-      my_points: myPoints,
-      my_rank: mine?.rank ?? null,
+      team_status: tp.status,
+      team_index: tp.current_index,
+      answered_count: db.answers.filter((a) => a.team_id === team.id).length,
+      my_points: hideSelfPacedPoints ? null : myPoints,
+      my_rank: hideSelfPacedPoints ? null : mine?.rank ?? null,
       has_locked: Boolean(locked),
       locked_option: locked?.selected_option ?? null,
       teams_joined: db.teams.filter(
@@ -398,8 +749,13 @@ export const mockRpc = {
           t.last_seen_at &&
           Date.now() - Date.parse(t.last_seen_at) < 45000
       ).length,
+      active_teams_count: lockSummary.active_count,
+      teams_locked: lockSummary.locked_count,
+      all_active_locked: lockSummary.all_active_locked,
       show_leaderboard_to_teams: db.config.show_leaderboard_to_teams,
+      show_leaderboard_during_round: db.config.show_leaderboard_during_round,
       auto_lock_on_timeout: db.config.auto_lock_on_timeout,
+      results_open: db.config.results_open,
       final_revealed: db.config.final_revealed,
       final_result: db.config.final_revealed
         ? {
@@ -413,8 +769,57 @@ export const mockRpc = {
 
   get_current_question(token: string): CurrentQuestionResponse {
     const db = loadDb();
+    const now = Date.now();
     const team = db.teams.find((t) => t.session_token === token && t.status === 'active');
     if (!team) return { ok: false, error: 'SESSION_REPLACED', server_now: new Date().toISOString() };
+
+    if (db.config.flow_mode === 'self_paced') {
+      if (db.config.status !== 'question_open') {
+        return { ok: true, phase: getPhase(db), question: null, server_now: new Date().toISOString() };
+      }
+      if (db.config.paused) {
+        return { ok: false, error: 'PAUSED', server_now: new Date().toISOString() };
+      }
+      advanceTeamLazy(db, team.id, now);
+      saveDb(db);
+      const tp = ensureProgress(db, team.id);
+      if (tp.status !== 'in_progress' || tp.current_index < 1 || tp.current_index > 15) {
+        return { ok: true, phase: 'lobby', question: null, server_now: new Date().toISOString() };
+      }
+      if (tp.question_started_at && Date.parse(tp.question_started_at) > now) {
+        return {
+          ok: true,
+          phase: 'open',
+          in_transition: true,
+          next_starts_at: tp.question_started_at,
+          team_index: tp.current_index,
+          question: null,
+          server_now: new Date().toISOString(),
+        };
+      }
+      const realQNo = tp.question_order[tp.current_index - 1];
+      const q = db.questions.find((item) => item.question_no === realQNo);
+      if (!q) return { ok: false, error: 'QUESTION_NOT_FOUND', server_now: new Date().toISOString() };
+      return {
+        ok: true,
+        phase: 'open',
+        in_transition: false,
+        team_index: tp.current_index,
+        question_ends_at: tp.question_ends_at ?? undefined,
+        server_now: new Date().toISOString(),
+        question: {
+          question_no: q.question_no,
+          display_no: tp.current_index,
+          body: q.body,
+          option_a: q.option_a,
+          option_b: q.option_b,
+          option_c: q.option_c,
+          option_d: q.option_d,
+        },
+        my_selected_option: null,
+      };
+    }
+
     const phase = getPhase(db);
     if ((phase !== 'open' && phase !== 'closed') || db.config.current_question_no < 1) {
       return { ok: true, phase, question: null, server_now: new Date().toISOString() };
@@ -455,7 +860,18 @@ export const mockRpc = {
       correct_option: q.correct_option,
       explanation: q.explanation,
       my_selected_option: ans?.selected_option ?? null,
-      my_points: ans?.points ?? 0,
+      my_points: ans
+        ? calculateSpeedPoints({
+            isCorrect: ans.is_correct,
+            isVoid: Boolean(q.is_void),
+            isUnanswered: Boolean(ans.is_unanswered),
+            responseMs: ans.response_ms,
+            durationMs: db.config.question_duration_s * 1000,
+            scoringMode: db.config.scoring_mode,
+            basePoints: db.config.base_points,
+            speedBonusMax: db.config.speed_bonus_max,
+          })
+        : 0,
     };
   },
 
@@ -464,7 +880,86 @@ export const mockRpc = {
     const now = Date.now();
     const team = db.teams.find((t) => t.session_token === token && t.status === 'active');
     if (!team) return { ok: false, error: 'SESSION_REPLACED', server_now: new Date(now).toISOString() };
-    if (db.config.status !== 'question_open' || questionNo !== db.config.current_question_no) {
+    if (db.config.paused) {
+      return { ok: false, error: 'PAUSED', server_now: new Date(now).toISOString() };
+    }
+    const durMs = db.config.question_duration_s * 1000;
+
+    if (db.config.flow_mode === 'self_paced') {
+      if (db.config.status !== 'question_open') {
+        return { ok: false, error: 'QUESTION_NOT_OPEN', server_now: new Date(now).toISOString() };
+      }
+      advanceTeamLazy(db, team.id, now);
+      const tp = ensureProgress(db, team.id);
+      if (tp.status !== 'in_progress' || tp.current_index < 1 || tp.current_index > 15) {
+        saveDb(db);
+        return { ok: false, error: 'QUESTION_NOT_OPEN', server_now: new Date(now).toISOString() };
+      }
+      if (questionNo !== tp.question_order[tp.current_index - 1]) {
+        return { ok: false, error: 'QUESTION_NOT_OPEN', server_now: new Date(now).toISOString() };
+      }
+      if (tp.question_started_at && now < Date.parse(tp.question_started_at)) {
+        return { ok: false, error: 'IN_TRANSITION', server_now: new Date(now).toISOString() };
+      }
+      const existing = db.answers.find((a) => a.team_id === team.id && a.question_no === questionNo);
+      if (existing) {
+        return {
+          ok: true,
+          status: 'ALREADY_LOCKED',
+          option: existing.selected_option ?? undefined,
+          server_now: new Date(now).toISOString(),
+        };
+      }
+      if (tp.question_ends_at && now > Date.parse(tp.question_ends_at) + db.config.grace_ms) {
+        advanceTeamLazy(db, team.id, now);
+        saveDb(db);
+        return { ok: false, error: 'TIME_EXPIRED', server_now: new Date(now).toISOString() };
+      }
+      const q = db.questions.find((item) => item.question_no === questionNo);
+      if (!q) return { ok: false, error: 'KEY_MISSING', server_now: new Date(now).toISOString() };
+      const isCorrect = option === q.correct_option;
+      const startedAt = tp.question_started_at ? Date.parse(tp.question_started_at) : now;
+      const responseMs = Math.max(0, Math.min(durMs, now - startedAt));
+      const pts = calculateSpeedPoints({
+        isCorrect,
+        isVoid: Boolean(q.is_void),
+        isUnanswered: false,
+        responseMs,
+        durationMs: durMs,
+        scoringMode: db.config.scoring_mode,
+        basePoints: db.config.base_points,
+        speedBonusMax: db.config.speed_bonus_max,
+      });
+      db.answers.push({
+        team_id: team.id,
+        question_no: questionNo,
+        selected_option: option,
+        submitted_at: new Date(now).toISOString(),
+        response_ms: responseMs,
+        is_correct: isCorrect,
+        is_unanswered: false,
+        points: pts,
+      });
+      if (tp.current_index >= 15) {
+        tp.status = 'finished';
+        tp.current_index = 16;
+        tp.finished_at = new Date(now).toISOString();
+        advanceTeamLazy(db, team.id, now);
+      } else {
+        const nextStart = now + db.config.transition_ms;
+        tp.current_index += 1;
+        tp.question_started_at = new Date(nextStart).toISOString();
+        tp.question_ends_at = new Date(nextStart + durMs).toISOString();
+      }
+      saveDb(db);
+      return { ok: true, status: 'LOCKED', option, server_now: new Date(now).toISOString() };
+    }
+
+    if (
+      db.config.status !== 'question_open' ||
+      db.config.flow_phase !== 'open' ||
+      questionNo !== db.config.current_question_no
+    ) {
       return { ok: false, error: 'QUESTION_NOT_OPEN', server_now: new Date(now).toISOString() };
     }
     const existing = db.answers.find((a) => a.team_id === team.id && a.question_no === questionNo);
@@ -472,7 +967,7 @@ export const mockRpc = {
       return {
         ok: true,
         status: 'ALREADY_LOCKED',
-        option: existing.selected_option,
+        option: existing.selected_option ?? undefined,
         server_now: new Date(now).toISOString(),
       };
     }
@@ -485,7 +980,7 @@ export const mockRpc = {
 
     const isCorrect = option === q.correct_option;
     const startedAt = Date.parse(db.config.question_started_at ?? '') || now;
-    const responseMs = Math.max(0, Math.min(db.config.question_duration_s * 1000, now - startedAt));
+    const responseMs = Math.max(0, Math.min(durMs, now - startedAt));
     db.answers.push({
       team_id: team.id,
       question_no: questionNo,
@@ -493,17 +988,39 @@ export const mockRpc = {
       submitted_at: new Date(now).toISOString(),
       response_ms: responseMs,
       is_correct: isCorrect,
-      points: isCorrect ? 10 : 0,
+      is_unanswered: false,
+      points: calculateSpeedPoints({
+        isCorrect,
+        isVoid: Boolean(q.is_void),
+        isUnanswered: false,
+        responseMs,
+        durationMs: durMs,
+        scoringMode: db.config.scoring_mode,
+        basePoints: db.config.base_points,
+        speedBonusMax: db.config.speed_bonus_max,
+      }),
     });
     saveDb(db);
-    return { ok: true, status: 'LOCKED', option, server_now: new Date(now).toISOString() };
+    const lockSummary = getActiveLockSummary(db, questionNo);
+    return {
+      ok: true,
+      status: 'LOCKED',
+      option,
+      all_active_locked: lockSummary.all_active_locked,
+      server_now: new Date(now).toISOString(),
+    };
   },
 
   get_leaderboard(token: string): LeaderboardResponse {
     const db = loadDb();
     const team = db.teams.find((t) => t.session_token === token && t.status === 'active');
     if (!team) return { ok: false, error: 'SESSION_REPLACED', server_now: new Date().toISOString() };
-    if (!db.config.show_leaderboard_to_teams) {
+    const hidden =
+      (db.config.flow_mode === 'self_paced' &&
+        db.config.status !== 'finished' &&
+        !db.config.show_leaderboard_during_round) ||
+      (db.config.flow_mode === 'synced' && !db.config.show_leaderboard_to_teams);
+    if (hidden) {
       return { ok: true, hidden: true, top: [], mine: null, server_now: new Date().toISOString() };
     }
     const all = computeLeaderboard(db, false);
@@ -543,12 +1060,77 @@ export const mockRpc = {
     const phase = getPhase(db);
     const q = db.questions.find((item) => item.question_no === db.config.current_question_no);
     const lb = phase === 'closed' || phase === 'finished' ? computeLeaderboard(db, false) : [];
+    let optionCounts: Record<OptionLetter, number> | null = null;
+    if (phase === 'closed' && db.config.current_question_no > 0) {
+      optionCounts = { A: 0, B: 0, C: 0, D: 0 };
+      db.answers
+        .filter((a) => {
+          const t = db.teams.find((tm) => tm.id === a.team_id);
+          return (
+            a.question_no === db.config.current_question_no &&
+            t?.status === 'active' &&
+            !t.is_test &&
+            a.selected_option !== null
+          );
+        })
+        .forEach((a) => {
+          if (a.selected_option) optionCounts![a.selected_option] += 1;
+        });
+    }
+    const lbPublic =
+      (db.config.flow_mode === 'synced' && (phase === 'closed' || phase === 'finished')) ||
+      (db.config.flow_mode === 'self_paced' && db.config.status === 'finished')
+        ? computeLeaderboard(db, false)
+        : [];
+    const missionBoard: MissionBoardRow[] =
+      db.config.flow_mode === 'self_paced'
+        ? db.teams
+            .filter((t) => t.status === 'active' && !t.is_test)
+            .map((t) => {
+              const tp = ensureProgress(db, t.id);
+              const progress =
+                tp.status === 'finished' || tp.status === 'timed_out'
+                  ? 15
+                  : tp.current_index >= 1 && tp.current_index <= 15
+                  ? tp.current_index - 1
+                  : 0;
+              const entry =
+                db.config.show_leaderboard_during_round || db.config.status === 'finished'
+                  ? lb.find((e) => e.team_id === t.id)
+                  : undefined;
+              return {
+                team_name: t.team_name,
+                status: tp.status,
+                progress,
+                current_index: tp.current_index,
+                points: entry ? entry.points : null,
+              };
+            })
+            .sort((a, b) => b.progress - a.progress || a.team_name.localeCompare(b.team_name))
+        : [];
+    const lockSummary = getActiveLockSummary(db, db.config.current_question_no);
     return {
       ok: true,
+      flow_mode: db.config.flow_mode,
+      scoring_mode: db.config.scoring_mode,
       phase,
+      flow_phase: db.config.flow_phase,
       current_question_no: db.config.current_question_no,
       question_ends_at: db.config.question_ends_at,
+      round_started_at: db.config.round_started_at,
+      round_ends_at: db.config.round_ends_at,
+      round_window_minutes: db.config.round_window_minutes,
+      phase_ends_at: db.config.phase_ends_at,
       question_duration_s: db.config.question_duration_s,
+      reveal_seconds: db.config.reveal_seconds,
+      gap_seconds: db.config.gap_seconds,
+      min_open_seconds: db.config.min_open_seconds,
+      auto_advance: db.config.auto_advance,
+      early_close_when_all_locked: db.config.early_close_when_all_locked,
+      paused: db.config.paused,
+      paused_remaining_ms: db.config.paused_remaining_ms,
+      show_leaderboard_during_round: db.config.show_leaderboard_during_round,
+      results_open: db.config.results_open,
       final_revealed: db.config.final_revealed,
       eliminate_count: db.config.eliminate_count,
       teams_joined: db.teams.filter(
@@ -558,23 +1140,18 @@ export const mockRpc = {
           t.last_seen_at &&
           Date.now() - Date.parse(t.last_seen_at) < 45000
       ).length,
-      teams_locked:
-        db.config.current_question_no > 0
-          ? db.answers.filter((a) => {
-              const t = db.teams.find((tm) => tm.id === a.team_id);
-              return (
-                a.question_no === db.config.current_question_no &&
-                t?.status === 'active' &&
-                !t.is_test
-              );
-            }).length
-          : 0,
-      correct_option: phase === 'closed' && q ? q.correct_option : null,
-      leaderboard: lb.map((e) => ({
+      active_teams_count: lockSummary.active_count,
+      teams_locked: lockSummary.locked_count,
+      all_active_locked: lockSummary.all_active_locked,
+      correct_option: db.config.flow_mode === 'synced' && phase === 'closed' && q ? q.correct_option : null,
+      option_counts: db.config.flow_mode === 'synced' ? optionCounts : null,
+      mission_board: missionBoard,
+      leaderboard: lbPublic.map((e) => ({
         rank: e.rank,
         team_name: e.team_name,
         points: e.points,
         total_ms: e.total_ms,
+        is_tied: e.is_tied,
         eliminated: db.config.final_revealed ? e.eliminated : null,
       })),
       server_now: new Date().toISOString(),
@@ -606,6 +1183,7 @@ export const mockRpc = {
     const lbNonTest = computeLeaderboard(db, false);
     const teams: AdminTeamRow[] = db.teams.map((t) => {
       const entry = lbAll.find((e) => e.team_id === t.id);
+      const tp = db.team_progress.find((p) => p.team_id === t.id);
       return {
         id: t.id,
         team_code: t.team_code,
@@ -621,6 +1199,9 @@ export const mockRpc = {
         tab_leaves: t.tab_leaves,
         final_rank: t.final_rank,
         eliminated: t.eliminated,
+        progress_status: tp?.status ?? 'not_started',
+        current_index: tp?.current_index ?? 0,
+        question_ends_at: tp?.question_ends_at ?? null,
         points: entry?.points ?? 0,
         rank: entry?.rank ?? null,
       };
@@ -683,17 +1264,276 @@ export const mockRpc = {
     }
     const now = Date.now();
     db.config.status = 'question_open';
+    db.config.flow_phase = 'open';
     db.config.current_question_no = questionNo;
     db.config.question_started_at = new Date(now).toISOString();
     db.config.question_ends_at = new Date(now + db.config.question_duration_s * 1000).toISOString();
+    db.config.phase_ends_at = null;
+    db.config.paused = false;
+    db.config.paused_remaining_ms = null;
     db.config.updated_at = new Date(now).toISOString();
     logEvent(db, 'admin:mock', 'OPEN_QUESTION', { question_no: questionNo });
     saveDb(db);
     return { ok: true };
   },
 
+  advance_event(): PublicStateResponse {
+    const db = loadDb();
+    const now = Date.now();
+    if (
+      db.config.paused ||
+      !db.config.auto_advance ||
+      db.config.flow_phase === 'lobby' ||
+      db.config.flow_phase === 'finished'
+    ) {
+      return this.get_public_state();
+    }
+
+    if (db.config.flow_phase === 'open') {
+      const endsMs = db.config.question_ends_at ? Date.parse(db.config.question_ends_at) : 0;
+      const startedMs = db.config.question_started_at ? Date.parse(db.config.question_started_at) : 0;
+      const timerDue = now > endsMs;
+      const lockSummary = getActiveLockSummary(db, db.config.current_question_no);
+      const earlyDue =
+        !timerDue &&
+        db.config.early_close_when_all_locked &&
+        now >= startedMs + db.config.min_open_seconds * 1000 &&
+        lockSummary.all_active_locked;
+
+      if (timerDue || earlyDue) {
+        db.config.flow_phase = 'reveal';
+        db.config.question_ends_at = new Date(Math.min(endsMs || now, now)).toISOString();
+        db.config.phase_ends_at = new Date(now + db.config.reveal_seconds * 1000).toISOString();
+        db.config.updated_at = new Date(now).toISOString();
+        logEvent(db, 'client:auto', 'AUTO_ADVANCE', {
+          from: 'open',
+          to: 'reveal',
+          question_no: db.config.current_question_no,
+        });
+        saveDb(db);
+      }
+    } else if (db.config.flow_phase === 'reveal') {
+      const phaseEnds = db.config.phase_ends_at ? Date.parse(db.config.phase_ends_at) : 0;
+      if (phaseEnds && now >= phaseEnds) {
+        db.config.flow_phase = 'gap';
+        db.config.phase_ends_at = new Date(now + db.config.gap_seconds * 1000).toISOString();
+        db.config.updated_at = new Date(now).toISOString();
+        logEvent(db, 'client:auto', 'AUTO_ADVANCE', {
+          from: 'reveal',
+          to: 'gap',
+          question_no: db.config.current_question_no,
+        });
+        saveDb(db);
+      }
+    } else if (db.config.flow_phase === 'gap') {
+      const phaseEnds = db.config.phase_ends_at ? Date.parse(db.config.phase_ends_at) : 0;
+      if (phaseEnds && now >= phaseEnds) {
+        if (db.config.current_question_no >= 15) {
+          const lb = computeLeaderboard(db, false);
+          const elim = lb.length < db.config.eliminate_count + 1 ? 0 : db.config.eliminate_count;
+          const cutoff = lb.length - elim;
+          lb.forEach((entry) => {
+            const t = db.teams.find((tm) => tm.id === entry.team_id);
+            if (t) {
+              t.final_rank = entry.rank;
+              t.eliminated = elim > 0 && entry.rank > cutoff;
+            }
+          });
+          db.config.status = 'finished';
+          db.config.flow_phase = 'finished';
+          db.config.phase_ends_at = null;
+          db.config.updated_at = new Date(now).toISOString();
+          logEvent(db, 'client:auto', 'AUTO_ADVANCE', {
+            from: 'gap',
+            to: 'finished',
+            question_no: 15,
+          });
+          saveDb(db);
+        } else {
+          const nextQ = db.config.current_question_no + 1;
+          db.config.status = 'question_open';
+          db.config.flow_phase = 'open';
+          db.config.current_question_no = nextQ;
+          db.config.question_started_at = new Date(now).toISOString();
+          db.config.question_ends_at = new Date(
+            now + db.config.question_duration_s * 1000
+          ).toISOString();
+          db.config.phase_ends_at = null;
+          db.config.updated_at = new Date(now).toISOString();
+          logEvent(db, 'client:auto', 'AUTO_ADVANCE', {
+            from: 'gap',
+            to: 'open',
+            question_no: nextQ,
+          });
+          saveDb(db);
+        }
+      }
+    }
+    return this.get_public_state();
+  },
+
+  admin_start_round() {
+    const db = loadDb();
+    if (db.config.flow_phase !== 'lobby' || db.config.status !== 'lobby') {
+      return { ok: false, error: 'ALREADY_STARTED' };
+    }
+    const now = Date.now();
+    if (db.config.flow_mode === 'self_paced') {
+      const ends = new Date(now + db.config.round_window_minutes * 60_000).toISOString();
+      db.team_progress = db.teams
+        .filter((t) => t.status === 'active')
+        .map((t) => ({
+          team_id: t.id,
+          question_order: genOrder(),
+          current_index: 0,
+          question_started_at: null,
+          question_ends_at: null,
+          extra_ms: 0,
+          status: 'not_started' as const,
+          started_at: null,
+          finished_at: null,
+        }));
+      db.config.status = 'question_open';
+      db.config.flow_phase = 'open';
+      db.config.current_question_no = 1;
+      db.config.round_started_at = new Date(now).toISOString();
+      db.config.round_ends_at = ends;
+      db.config.question_started_at = new Date(now).toISOString();
+      db.config.question_ends_at = ends;
+      db.config.phase_ends_at = null;
+      db.config.paused = false;
+      db.config.paused_at = null;
+      db.config.paused_remaining_ms = null;
+      db.config.results_open = false;
+    } else {
+      db.config.status = 'question_open';
+      db.config.flow_phase = 'open';
+      db.config.current_question_no = 1;
+      db.config.question_started_at = new Date(now).toISOString();
+      db.config.question_ends_at = new Date(now + db.config.question_duration_s * 1000).toISOString();
+      db.config.phase_ends_at = null;
+      db.config.paused = false;
+      db.config.paused_at = null;
+      db.config.paused_remaining_ms = null;
+    }
+    logEvent(db, 'admin:mock', 'START_ROUND', { flow_mode: db.config.flow_mode });
+    saveDb(db);
+    return { ok: true };
+  },
+
+  admin_set_pause(paused: boolean) {
+    const db = loadDb();
+    const now = Date.now();
+    if (paused === db.config.paused) return { ok: true, paused };
+    if (db.config.flow_mode === 'self_paced') {
+      if (paused) {
+        db.config.paused = true;
+        db.config.paused_at = new Date(now).toISOString();
+      } else {
+        const pauseLen = db.config.paused_at ? Math.max(0, now - Date.parse(db.config.paused_at)) : 0;
+        db.config.paused = false;
+        db.config.paused_at = null;
+        if (db.config.round_ends_at) {
+          db.config.round_ends_at = new Date(Date.parse(db.config.round_ends_at) + pauseLen).toISOString();
+        }
+        db.team_progress.forEach((tp) => {
+          if (tp.status === 'in_progress') {
+            if (tp.question_started_at) {
+              tp.question_started_at = new Date(Date.parse(tp.question_started_at) + pauseLen).toISOString();
+            }
+            if (tp.question_ends_at) {
+              tp.question_ends_at = new Date(Date.parse(tp.question_ends_at) + pauseLen).toISOString();
+            }
+          }
+        });
+      }
+      logEvent(db, 'admin:mock', paused ? 'PAUSE_EVENT' : 'RESUME_EVENT');
+      saveDb(db);
+      return { ok: true, paused };
+    }
+    if (paused) {
+      let remMs = 0;
+      if (db.config.flow_phase === 'open' && db.config.question_ends_at) {
+        remMs = Math.max(1000, Date.parse(db.config.question_ends_at) - now);
+      } else if (
+        (db.config.flow_phase === 'reveal' || db.config.flow_phase === 'gap') &&
+        db.config.phase_ends_at
+      ) {
+        remMs = Math.max(1000, Date.parse(db.config.phase_ends_at) - now);
+      }
+      db.config.paused = true;
+      db.config.paused_remaining_ms = remMs;
+    } else {
+      const remMs = db.config.paused_remaining_ms ?? 5000;
+      db.config.paused = false;
+      db.config.paused_remaining_ms = null;
+      if (db.config.flow_phase === 'open') {
+        db.config.question_ends_at = new Date(now + remMs).toISOString();
+      } else if (db.config.flow_phase === 'reveal' || db.config.flow_phase === 'gap') {
+        db.config.phase_ends_at = new Date(now + remMs).toISOString();
+      }
+    }
+    logEvent(db, 'admin:mock', paused ? 'PAUSE_EVENT' : 'RESUME_EVENT');
+    saveDb(db);
+    return { ok: true, paused };
+  },
+
+  admin_update_flow_settings(opts: {
+    auto_advance?: boolean;
+    reveal_seconds?: number;
+    gap_seconds?: number;
+    min_open_seconds?: number;
+    early_close_when_all_locked?: boolean;
+  }) {
+    const db = loadDb();
+    if (opts.auto_advance !== undefined) db.config.auto_advance = opts.auto_advance;
+    if (opts.reveal_seconds !== undefined) db.config.reveal_seconds = opts.reveal_seconds;
+    if (opts.gap_seconds !== undefined) db.config.gap_seconds = opts.gap_seconds;
+    if (opts.min_open_seconds !== undefined) db.config.min_open_seconds = opts.min_open_seconds;
+    if (opts.early_close_when_all_locked !== undefined) {
+      db.config.early_close_when_all_locked = opts.early_close_when_all_locked;
+    }
+    saveDb(db);
+    return { ok: true };
+  },
+
+  admin_skip_to_next() {
+    const db = loadDb();
+    const now = Date.now();
+    if (db.config.flow_phase === 'open') {
+      db.config.flow_phase = 'reveal';
+      db.config.question_ends_at = new Date(now).toISOString();
+      db.config.phase_ends_at = new Date(now + db.config.reveal_seconds * 1000).toISOString();
+      db.config.paused = false;
+      db.config.paused_remaining_ms = null;
+      saveDb(db);
+    } else if (db.config.flow_phase === 'reveal' || db.config.flow_phase === 'gap') {
+      db.config.flow_phase = 'gap';
+      db.config.phase_ends_at = new Date(now).toISOString();
+      db.config.paused = false;
+      db.config.paused_remaining_ms = null;
+      saveDb(db);
+      this.advance_event();
+    }
+    return { ok: true };
+  },
+
   admin_extend(seconds: number) {
     const db = loadDb();
+    if (db.config.flow_mode === 'self_paced' && db.config.status === 'question_open') {
+      if (db.config.round_ends_at) {
+        db.config.round_ends_at = new Date(Date.parse(db.config.round_ends_at) + seconds * 1000).toISOString();
+      }
+      db.team_progress.forEach((tp) => {
+        if (tp.status === 'in_progress' && tp.question_ends_at) {
+          tp.question_ends_at = new Date(Date.parse(tp.question_ends_at) + seconds * 1000).toISOString();
+          tp.extra_ms += seconds * 1000;
+        }
+      });
+      logEvent(db, 'admin:mock', 'EXTEND_ALL_TEAMS', { seconds });
+      saveDb(db);
+      return { ok: true };
+    }
     if (getPhase(db) !== 'open' || !db.config.question_ends_at) {
       return { ok: false, error: 'NOT_OPEN' };
     }
@@ -704,10 +1544,111 @@ export const mockRpc = {
     return { ok: true };
   },
 
+  admin_extend_team(teamId: string, seconds: number, reason: string) {
+    const db = loadDb();
+    const tp = db.team_progress.find((p) => p.team_id === teamId && p.status === 'in_progress');
+    if (tp && tp.question_ends_at) {
+      tp.question_ends_at = new Date(Date.parse(tp.question_ends_at) + seconds * 1000).toISOString();
+      tp.extra_ms += seconds * 1000;
+    }
+    logEvent(db, 'admin:mock', 'EXTEND_TEAM', { team_id: teamId, seconds, reason });
+    saveDb(db);
+    return { ok: true };
+  },
+
+  admin_end_round_now() {
+    const db = loadDb();
+    const now = Date.now();
+    const durMs = db.config.question_duration_s * 1000;
+    if (db.config.flow_mode === 'self_paced' && db.config.status === 'question_open') {
+      db.teams
+        .filter((t) => t.status === 'active')
+        .forEach((t) => {
+          const tp = ensureProgress(db, t.id);
+          if (tp.status === 'not_started' || tp.status === 'in_progress') {
+            for (let idx = Math.max(1, tp.current_index); idx <= 15; idx++) {
+              const qNo = tp.question_order[idx - 1];
+              if (!db.answers.some((a) => a.team_id === t.id && a.question_no === qNo)) {
+                db.answers.push({
+                  team_id: t.id,
+                  question_no: qNo,
+                  selected_option: null,
+                  submitted_at: new Date(now).toISOString(),
+                  response_ms: durMs,
+                  is_correct: false,
+                  is_unanswered: true,
+                  points: 0,
+                });
+              }
+            }
+            tp.status = 'timed_out';
+            tp.current_index = 16;
+            tp.finished_at = new Date(now).toISOString();
+          }
+        });
+    }
+    finalizeMockRound(db);
+    logEvent(db, 'admin:mock', 'END_ROUND_NOW');
+    saveDb(db);
+    return { ok: true };
+  },
+
+  admin_open_results() {
+    const db = loadDb();
+    db.config.results_open = true;
+    logEvent(db, 'admin:mock', 'OPEN_RESULTS');
+    saveDb(db);
+    return { ok: true };
+  },
+
+  admin_update_scoring_and_mode(opts: {
+    flow_mode?: FlowMode;
+    scoring_mode?: ScoringMode;
+    base_points?: number;
+    speed_bonus_max?: number;
+    round_window_minutes?: number;
+    transition_ms?: number;
+    show_leaderboard_during_round?: boolean;
+  }) {
+    const db = loadDb();
+    if (
+      (opts.flow_mode || opts.scoring_mode || opts.base_points !== undefined || opts.speed_bonus_max !== undefined) &&
+      db.config.status !== 'lobby'
+    ) {
+      return { ok: false, error: 'ROUND_ALREADY_STARTED' };
+    }
+    if (opts.flow_mode) db.config.flow_mode = opts.flow_mode;
+    if (opts.scoring_mode) db.config.scoring_mode = opts.scoring_mode;
+    if (opts.base_points !== undefined) db.config.base_points = opts.base_points;
+    if (opts.speed_bonus_max !== undefined) db.config.speed_bonus_max = opts.speed_bonus_max;
+    if (opts.round_window_minutes !== undefined) db.config.round_window_minutes = opts.round_window_minutes;
+    if (opts.transition_ms !== undefined) db.config.transition_ms = opts.transition_ms;
+    if (opts.show_leaderboard_during_round !== undefined) {
+      db.config.show_leaderboard_during_round = opts.show_leaderboard_during_round;
+    }
+    saveDb(db);
+    return { ok: true };
+  },
+
+  admin_void_question(questionNo: number, isVoid: boolean) {
+    const db = loadDb();
+    const q = db.questions.find((qq) => qq.question_no === questionNo);
+    if (q) q.is_void = isVoid;
+    saveDb(db);
+    return { ok: true };
+  },
+
   admin_end_question() {
     const db = loadDb();
     if (getPhase(db) !== 'open') return { ok: false, error: 'NOT_OPEN' };
-    db.config.question_ends_at = new Date().toISOString();
+    const now = Date.now();
+    db.config.question_ends_at = new Date(now).toISOString();
+    db.config.flow_phase = 'reveal';
+    db.config.phase_ends_at = db.config.auto_advance
+      ? new Date(now + db.config.reveal_seconds * 1000).toISOString()
+      : null;
+    db.config.paused = false;
+    db.config.paused_remaining_ms = null;
     logEvent(db, 'admin:mock', 'END_QUESTION', { question_no: db.config.current_question_no });
     saveDb(db);
     return { ok: true };
@@ -731,6 +1672,10 @@ export const mockRpc = {
       }
     });
     db.config.status = 'finished';
+    db.config.flow_phase = 'finished';
+    db.config.phase_ends_at = null;
+    db.config.paused = false;
+    db.config.paused_remaining_ms = null;
     logEvent(db, 'admin:mock', 'FINISH_QUIZ', { total_teams: lb.length, eliminated_count: elim });
     saveDb(db);
     return { ok: true, eliminated_count: elim };
@@ -762,19 +1707,37 @@ export const mockRpc = {
   },
 
   admin_reset_event(confirm: string) {
-    if (confirm !== 'RESET') return { ok: false, error: 'CONFIRM_REQUIRED' };
+    if (confirm.trim().toUpperCase() !== 'RESET') return { ok: false, error: 'CONFIRM_REQUIRED' };
     const db = loadDb();
     db.answers = [];
+    db.team_progress = [];
+    db.event_log = [];
+    db.questions.forEach((q) => {
+      q.is_void = false;
+    });
     db.teams.forEach((t) => {
       t.final_rank = null;
       t.eliminated = null;
       t.tab_leaves = 0;
     });
     db.config.status = 'lobby';
+    db.config.flow_phase = 'lobby';
     db.config.current_question_no = 0;
+    db.config.round_started_at = null;
+    db.config.round_ends_at = null;
     db.config.question_started_at = null;
     db.config.question_ends_at = null;
+    db.config.phase_ends_at = null;
+    db.config.paused = false;
+    db.config.paused_at = null;
+    db.config.paused_remaining_ms = null;
     db.config.final_revealed = false;
+    db.config.results_open = false;
+    db.config.auto_advance = true;
+    db.config.reveal_seconds = 8;
+    db.config.gap_seconds = 4;
+    db.config.min_open_seconds = 10;
+    db.config.early_close_when_all_locked = true;
     logEvent(db, 'admin:mock', 'RESET_EVENT');
     saveDb(db);
     return { ok: true };

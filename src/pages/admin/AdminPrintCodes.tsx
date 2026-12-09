@@ -1,3 +1,4 @@
+import { Button, Panel } from '../../components/ui';
 import type { AdminTeamRow } from '../../lib/types';
 
 interface AdminPrintCodesProps {
@@ -9,34 +10,36 @@ export function AdminPrintCodes({ teams }: AdminPrintCodesProps) {
 
   return (
     <div className="space-y-4">
-      <div className="no-print flex items-center justify-between border-4 border-black bg-white p-4">
-        <div>
-          <p className="font-display text-2xl uppercase">PRINT TEAM CODES</p>
-          <p className="text-xs">A4 cut-friendly cards ({active.length} active teams)</p>
-        </div>
-        <button
-          type="button"
-          onClick={() => window.print()}
-          className="px-5 py-2.5 bg-black text-white text-xs font-bold uppercase"
+      <div className="no-print">
+        <Panel
+          label="PRINT TEAM CODES"
+          rightSlot={
+            <Button type="button" onClick={() => window.print()}>
+              PRINT CARDS
+            </Button>
+          }
         >
-          PRINT CARDS
-        </button>
+          <p className="font-mono-tech text-xs text-[var(--text-muted)]">
+            A4 cut-friendly cards ({active.length} active teams). Prints in high-contrast black on
+            white.
+          </p>
+        </Panel>
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 print:grid-cols-3 print:gap-2">
         {active.map((t) => (
           <div
             key={t.id}
-            className="border-2 border-dashed border-black p-4 bg-white break-inside-avoid flex flex-col justify-between min-h-[120px]"
+            className="border-2 border-dashed border-[var(--border-hairline)] print:border-black p-4 bg-[var(--bg-panel)] print:bg-white print:text-black break-inside-avoid flex flex-col justify-between min-h-[120px]"
           >
             <div>
-              <p className="text-[10px] font-bold uppercase tracking-wider">
+              <p className="font-mono-tech text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] print:text-black">
                 THE INSTINCT // ROUND 1
               </p>
               <p className="font-bold text-sm mt-1 truncate">{t.team_name}</p>
             </div>
-            <div className="mt-3 border-t-2 border-black pt-2 text-center">
-              <span className="font-mono text-2xl font-bold tracking-[0.25em]">
+            <div className="mt-3 border-t border-[var(--border-hairline)] print:border-black pt-2 text-center">
+              <span className="font-mono-tech text-2xl font-bold tracking-[0.25em] text-[var(--accent-amber)] print:text-black">
                 {t.team_code}
               </span>
             </div>

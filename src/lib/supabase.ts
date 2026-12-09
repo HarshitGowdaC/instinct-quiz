@@ -4,8 +4,10 @@ const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL ?? '').trim();
 const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim();
 
 export const isMockMode =
-  import.meta.env.VITE_USE_MOCK === 'true' ||
-  (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mock') === '1');
+  import.meta.env.DEV &&
+  (import.meta.env.VITE_USE_MOCK === 'true' ||
+    (typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('mock') === '1'));
 
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey) || isMockMode;
 

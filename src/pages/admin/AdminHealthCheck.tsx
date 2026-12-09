@@ -1,3 +1,5 @@
+import { Badge, Panel } from '../../components/ui';
+
 interface AdminHealthCheckProps {
   health: {
     questions_count: number;
@@ -34,32 +36,23 @@ export function AdminHealthCheck({ health, realtimeConnected }: AdminHealthCheck
     {
       label: 'Realtime Connection',
       ok: realtimeConnected,
-      detail: realtimeConnected ? 'CONNECTED' : 'DISCONNECTED / MOCK',
+      detail: realtimeConnected ? 'CONNECTED' : 'DISCONNECTED',
     },
   ];
 
   return (
-    <div className="border-4 border-black bg-white p-4 space-y-3">
-      <p className="font-display text-2xl uppercase border-b-2 border-black pb-2">
-        PRE-EVENT HEALTH CHECK
-      </p>
-      <div className="divide-y-2 divide-black">
+    <Panel label="PRE-EVENT HEALTH CHECK">
+      <div className="divide-y divide-[var(--border-hairline)]">
         {checks.map((c) => (
           <div key={c.label} className="py-3 flex items-center justify-between gap-2 text-sm">
             <div>
               <p className="font-bold">{c.label}</p>
-              <p className="text-xs opacity-75">{c.detail}</p>
+              <p className="font-mono-tech text-xs text-[var(--text-muted)]">{c.detail}</p>
             </div>
-            <span
-              className={`px-3 py-1 text-xs font-bold uppercase border-2 border-black ${
-                c.ok ? 'bg-emerald-600 text-white' : 'bg-red-600 text-white'
-              }`}
-            >
-              {c.ok ? 'PASS' : 'FAIL'}
-            </span>
+            <Badge tone={c.ok ? 'green' : 'red'}>{c.ok ? 'PASS' : 'FAIL'}</Badge>
           </div>
         ))}
       </div>
-    </div>
+    </Panel>
   );
 }

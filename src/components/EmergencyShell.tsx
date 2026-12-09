@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import { HazardBar } from './HazardBar';
 
 interface EmergencyShellProps {
   children: ReactNode;
@@ -14,7 +13,7 @@ export function WarningIcon({ className = 'w-5 h-5' }: { className?: string }) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={2.5}
+      strokeWidth={2.2}
       className={className}
       aria-hidden="true"
     >
@@ -32,36 +31,36 @@ export function EmergencyShell({
   wide = false,
 }: EmergencyShellProps) {
   return (
-    <div className="min-h-dvh flex flex-col bg-white text-black">
-      <header className="bg-black text-white px-3 py-2 flex items-center justify-between gap-2 border-b-2 border-black">
+    <div className="min-h-dvh flex flex-col bg-[var(--bg-console)] text-[var(--text-primary)] console-scanline">
+      <header className="bg-[var(--bg-panel)] border-b border-[var(--border-hairline)] px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <WarningIcon className="w-4 h-4 shrink-0" />
-          <span className="text-[11px] sm:text-xs font-bold tracking-wider truncate">
-            EMERGENCY ALERT // SURVIVAL PROTOCOL ACTIVE
+          <WarningIcon className="w-4 h-4 shrink-0 text-[var(--accent-amber)]" />
+          <span className="font-mono-tech text-[11px] font-bold tracking-wider uppercase truncate text-[var(--text-primary)]">
+            EMERGENCY OPS // SURVIVAL PROTOCOL
           </span>
         </div>
         {rightBadge && <div className="shrink-0">{rightBadge}</div>}
       </header>
-      <HazardBar compact />
+      <div aria-hidden="true" className="w-full h-1.5 hazard-stripe-sm opacity-80" />
 
       {reconnecting && (
         <div
           role="status"
-          className="bg-black text-white text-xs font-bold text-center py-1.5 px-3 border-b-2 border-black tracking-wider"
+          className="bg-[var(--accent-amber)] text-[var(--bg-console)] font-mono-tech text-xs font-bold text-center py-1.5 px-3 tracking-wider uppercase"
         >
-          RECONNECTING TO SERVER... DO NOT CLOSE THIS TAB
+          Reconnecting... Keep this screen open
         </div>
       )}
 
       <main
         className={`flex-1 w-full mx-auto px-3 sm:px-5 py-4 ${
-          wide ? 'max-w-6xl' : 'max-w-xl'
+          wide ? 'max-w-7xl' : 'max-w-xl'
         }`}
       >
         {children}
       </main>
 
-      <footer className="border-t-2 border-black px-3 py-2.5 text-[11px] font-bold tracking-wider flex flex-wrap items-center justify-between gap-2 bg-white">
+      <footer className="border-t border-[var(--border-hairline)] px-3 sm:px-5 py-2.5 font-mono-tech text-[11px] tracking-wider flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-panel)] text-[var(--text-muted)]">
         <span>THE INSTINCT // ROUND 1</span>
         <span>AWS SBG CLUB, DBIT</span>
       </footer>

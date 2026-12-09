@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { EmergencyShell } from '../../components/EmergencyShell';
+import { Badge, Button, Panel } from '../../components/ui';
 import { rpc } from '../../lib/rpc';
 import { isMockMode, supabase } from '../../lib/supabase';
 import { sharedServerClock } from '../../lib/time';
@@ -10,9 +11,13 @@ import type {
   TeamSession,
   TeamStateResponse,
 } from '../../lib/types';
+import { useAutoAdvanceDriver } from '../../lib/useAutoAdvanceDriver';
+import { BeginMissionScreen } from './BeginMissionScreen';
 import { FinishedScreen } from './FinishedScreen';
+import { GapScreen } from './GapScreen';
 import { LobbyScreen } from './LobbyScreen';
 import { LoginScreen } from './LoginScreen';
+import { MissionCompleteScreen } from './MissionCompleteScreen';
 import { QuestionScreen } from './QuestionScreen';
 import { RevealScreen } from './RevealScreen';
 import { TakenOverScreen } from './TakenOverScreen';
@@ -29,10 +34,21 @@ export function TeamApp() {
   });
   const [sessionReplaced, setSessionReplaced] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [state, setState] = useState<TeamStateResponse | null>(null);
   const [questionData, setQuestionData] = useState<CurrentQuestionResponse | null>(null);
   const [leaderboard, setLeaderboard] = useState<LeaderboardResponse | null>(null);
   const lastFetchedQKey = useRef<string>('');
+  const hiddenSinceRef = useRef<number | null>(null);
+
+  const isPollingPaused = () =>
+    document.visibilityState === 'hidden' &&
+    hiddenSinceRef.current !== null &&
+    Date.now() - hiddenSinceRef.current > 60_000;
+
+  useEffect(() => {
+    document.title = 'THE INSTINCT // TEAM TERMINAL';
+  }, []);
 
   const handleSessionReplaced = useCallback(() => {
     setSessionReplaced(true);
@@ -49,6 +65,7 @@ export function TeamApp() {
     try {
       const res = await rpc.getState(token);
       setReconnecting(false);
+      setLoadError(false);
       if (!res.ok) {
         if (res.error === 'SESSION_REPLACED') {
           handleSessionReplaced();
@@ -57,16 +74,43 @@ export function TeamApp() {
       }
       setState(res);
 
-      const qKey = `${res.phase}:${res.current_question_no}`;
-      if ((res.phase === 'open' || res.phase === 'closed') && lastFetchedQKey.current !== qKey) {
+      if (res.phase === 'lobby') {
+        lastFetchedQKey.current = '';
+        setQuestionData(null);
+        setLeaderboard(null);
+      }
+
+      const qKey =
+        res.flow_mode === 'self_paced'
+          ? `sp:${res.team_status}:${res.team_index}:${res.question_started_at ?? ''}`
+          : `${res.phase}:${res.current_question_no}`;
+      if (
+        ((res.flow_mode === 'self_paced' && res.team_status === 'in_progress' && res.phase === 'open') ||
+          (res.flow_mode !== 'self_paced' && (res.phase === 'open' || res.phase === 'closed'))) &&
+        lastFetchedQKey.current !== qKey
+      ) {
         lastFetchedQKey.current = qKey;
-        // 0-400ms random jitter to avoid thundering herd on question open
-        const jitter = res.phase === 'open' ? Math.floor(Math.random() * 400) : 0;
+        const jitter =
+          res.flow_mode === 'self_paced'
+            ? 0
+            : res.phase === 'open'
+            ? Math.floor(Math.random() * 400)
+            : 0;
         window.setTimeout(async () => {
           try {
             const qRes = await rpc.getCurrentQuestion(token);
             if (qRes.ok) {
               setQuestionData(qRes);
+              if (qRes.in_transition && qRes.next_starts_at) {
+                const waitMs = Math.max(
+                  150,
+                  sharedServerClock.getRemainingMs(qRes.next_starts_at) + 60
+                );
+                window.setTimeout(() => {
+                  lastFetchedQKey.current = '';
+                  void fetchState();
+                }, Math.min(waitMs, 5000));
+              }
             } else if (qRes.error === 'SESSION_REPLACED') {
               handleSessionReplaced();
             }
@@ -76,7 +120,13 @@ export function TeamApp() {
         }, jitter);
       }
 
-      if (res.phase === 'closed' && res.show_leaderboard_to_teams) {
+      const shouldFetchLb =
+        (res.flow_mode === 'self_paced' &&
+          (res.phase === 'finished' || res.show_leaderboard_during_round)) ||
+        (res.flow_mode !== 'self_paced' &&
+          res.phase === 'closed' &&
+          res.show_leaderboard_to_teams);
+      if (shouldFetchLb) {
         try {
           const lbRes = await rpc.getLeaderboard(token);
           if (lbRes.ok) setLeaderboard(lbRes);
@@ -86,21 +136,21 @@ export function TeamApp() {
       }
     } catch {
       setReconnecting(true);
+      if (!state) setLoadError(true);
     }
-  }, [handleSessionReplaced, token]);
+  }, [handleSessionReplaced, state, token]);
 
-  // Initial load + adaptive polling fallback (4s +/- 1s jitter, paused in last 5s)
   useEffect(() => {
     if (!token) return;
     void fetchState();
 
     let timer: number;
     const scheduleNext = () => {
-      const jitter = 3000 + Math.floor(Math.random() * 2000);
+      const jitter = 2000 + Math.floor(Math.random() * 1000);
       timer = window.setTimeout(() => {
         const rem = sharedServerClock.getRemainingMs(state?.question_ends_at);
         const inLast5s = state?.phase === 'open' && rem > 0 && rem <= 5000;
-        if (!inLast5s) {
+        if (!inLast5s && !isPollingPaused()) {
           void fetchState();
         }
         scheduleNext();
@@ -111,18 +161,13 @@ export function TeamApp() {
     return () => window.clearTimeout(timer);
   }, [fetchState, state?.phase, state?.question_ends_at, token]);
 
-  // Realtime subscription on config
   useEffect(() => {
     if (!token || isMockMode || !supabase) return;
     const channel = supabase
       .channel('team-config-watch')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'config' },
-        () => {
-          void fetchState();
-        }
-      )
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'config' }, () => {
+        void fetchState();
+      })
       .subscribe();
 
     return () => {
@@ -130,10 +175,10 @@ export function TeamApp() {
     };
   }, [fetchState, token]);
 
-  // Heartbeat every 10s
   useEffect(() => {
     if (!token) return;
     const sendBeat = async () => {
+      if (isPollingPaused()) return;
       try {
         const res = await rpc.teamHeartbeat(token);
         if (!res.ok && res.error === 'SESSION_REPLACED') {
@@ -148,13 +193,14 @@ export function TeamApp() {
     return () => window.clearInterval(id);
   }, [handleSessionReplaced, token]);
 
-  // Visibility change tracking + instant timer resync
   useEffect(() => {
     if (!token) return;
     const onVis = () => {
       if (document.visibilityState === 'hidden') {
+        hiddenSinceRef.current = Date.now();
         void rpc.recordTabLeave(token).catch(() => undefined);
       } else {
+        hiddenSinceRef.current = null;
         void fetchState();
       }
     };
@@ -162,7 +208,6 @@ export function TeamApp() {
     return () => document.removeEventListener('visibilitychange', onVis);
   }, [fetchState, token]);
 
-  // beforeunload guard during open question
   useEffect(() => {
     if (state?.phase !== 'open') return;
     const handler = (e: BeforeUnloadEvent) => {
@@ -173,7 +218,6 @@ export function TeamApp() {
     return () => window.removeEventListener('beforeunload', handler);
   }, [state?.phase]);
 
-  // Wake Lock API while playing
   useEffect(() => {
     if (!token || !('wakeLock' in navigator)) return;
     let wakeLock: WakeLockSentinel | null = null;
@@ -181,7 +225,7 @@ export function TeamApp() {
       try {
         wakeLock = await navigator.wakeLock.request('screen');
       } catch {
-        // ignore unsupported/battery saver
+        // ignore unsupported
       }
     };
     void acquire();
@@ -201,14 +245,41 @@ export function TeamApp() {
     setToken(session.session_token);
   };
 
-  const handleLocked = (opt: OptionLetter) => {
-    setState((prev) => (prev ? { ...prev, has_locked: true, locked_option: opt } : prev));
+  const handleLocked = (opt: OptionLetter, allActiveLocked?: boolean) => {
+    setState((prev) =>
+      prev
+        ? {
+            ...prev,
+            has_locked: true,
+            locked_option: opt,
+            all_active_locked: allActiveLocked ?? prev.all_active_locked,
+          }
+        : prev
+    );
+    if (state?.flow_mode === 'self_paced') {
+      lastFetchedQKey.current = '';
+      void fetchState();
+    }
   };
 
+  useAutoAdvanceDriver({
+    enabled: Boolean(token && state?.flow_mode !== 'self_paced' && state?.auto_advance),
+    paused: Boolean(state?.paused),
+    flowPhase: state?.flow_phase,
+    questionNo: state?.current_question_no ?? 0,
+    questionEndsAt: state?.question_ends_at,
+    phaseEndsAt: state?.phase_ends_at,
+    allActiveLocked: state?.all_active_locked,
+    onAdvanced: () => void fetchState(),
+  });
+
   const rightBadge = state?.team_name ? (
-    <span className="text-[11px] font-bold uppercase border border-white px-2 py-0.5">
-      {state.team_name} · {state.my_points ?? 0} PTS
-    </span>
+    <Badge tone="amber">
+      {state.team_name}
+      {state.my_points !== null && state.my_points !== undefined
+        ? ` · ${state.my_points} PTS`
+        : ''}
+    </Badge>
   ) : undefined;
 
   return (
@@ -218,9 +289,97 @@ export function TeamApp() {
       ) : !token ? (
         <LoginScreen onSuccess={handleLoginSuccess} />
       ) : !state ? (
-        <div className="border-4 border-black bg-white p-6 text-center font-bold text-sm uppercase">
-          CONNECTING TO MISSION CONTROL...
-        </div>
+        loadError ? (
+          <Panel label="CONNECTION ERROR">
+            <div className="space-y-4 text-center py-4">
+              <p className="text-sm text-[var(--text-muted)]">
+                Could not reach mission control. Check your Wi-Fi and try again.
+              </p>
+              <Button type="button" fullWidth onClick={() => void fetchState()}>
+                RETRY
+              </Button>
+            </div>
+          </Panel>
+        ) : (
+          <Panel label="CONNECTING">
+            <div className="py-8 space-y-3 animate-pulse">
+              <div className="h-5 bg-[var(--bg-elevated)] w-2/3 mx-auto" />
+              <div className="h-3 bg-[var(--bg-elevated)] w-1/2 mx-auto" />
+            </div>
+          </Panel>
+        )
+      ) : state.flow_mode === 'self_paced' ? (
+        state.phase === 'lobby' ? (
+          <LobbyScreen
+            teamName={state.team_name || 'TEAM'}
+            teamsJoined={state.teams_joined ?? 0}
+            connected={!reconnecting}
+          />
+        ) : state.phase === 'finished' ||
+          state.team_status === 'finished' ||
+          state.team_status === 'timed_out' ? (
+          <MissionCompleteScreen
+            token={token}
+            teamName={state.team_name || 'TEAM'}
+            answeredCount={state.answered_count ?? 0}
+            roundFinished={state.phase === 'finished'}
+            resultsOpen={Boolean(state.results_open)}
+            finalRevealed={Boolean(state.final_revealed)}
+            finalRank={state.final_result?.final_rank ?? state.my_rank ?? null}
+            eliminated={Boolean(state.final_result?.eliminated)}
+            points={state.final_result?.points ?? state.my_points ?? null}
+            leaderboardTop={leaderboard?.top ?? []}
+            leaderboardMine={leaderboard?.mine ?? null}
+            teamId={state.team_id}
+          />
+        ) : state.team_status === 'not_started' ? (
+          <BeginMissionScreen
+            token={token}
+            teamName={state.team_name || 'TEAM'}
+            basePoints={state.base_points ?? 500}
+            speedBonusMax={state.speed_bonus_max ?? 500}
+            scoringMode={state.scoring_mode ?? 'speed'}
+            paused={Boolean(state.paused)}
+            onStarted={() => {
+              lastFetchedQKey.current = '';
+              void fetchState();
+            }}
+          />
+        ) : questionData?.in_transition ? (
+          <Panel label="NEXT SCENARIO">
+            <div className="py-10 text-center space-y-2">
+              <p className="font-display text-4xl uppercase text-[var(--accent-amber)]">
+                Next scenario...
+              </p>
+              <p className="font-mono-tech text-xs text-[var(--text-muted)]">
+                Preparing Question {state.team_index ?? 1} of 15
+              </p>
+            </div>
+          </Panel>
+        ) : (
+          <QuestionScreen
+            token={token}
+            teamName={state.team_name || 'TEAM'}
+            flowMode="self_paced"
+            displayNo={state.team_index}
+            question={questionData?.question ?? null}
+            endsAt={state.question_ends_at}
+            durationS={state.question_duration_s ?? 60}
+            graceMs={state.grace_ms ?? 1500}
+            autoLockOnTimeout={Boolean(state.auto_lock_on_timeout)}
+            serverLockedOption={null}
+            connected={!reconnecting}
+            paused={Boolean(state.paused)}
+            onLocked={handleLocked}
+            onSessionReplaced={handleSessionReplaced}
+          />
+        )
+      ) : state.flow_phase === 'gap' ? (
+        <GapScreen
+          currentQuestionNo={state.current_question_no ?? 0}
+          phaseEndsAt={state.phase_ends_at}
+          paused={Boolean(state.paused)}
+        />
       ) : state.phase === 'lobby' ? (
         <LobbyScreen
           teamName={state.team_name || 'TEAM'}
@@ -230,12 +389,17 @@ export function TeamApp() {
       ) : state.phase === 'open' ? (
         <QuestionScreen
           token={token}
+          teamName={state.team_name || 'TEAM'}
           question={questionData?.question ?? null}
           endsAt={state.question_ends_at}
           durationS={state.question_duration_s ?? 60}
           graceMs={state.grace_ms ?? 1500}
           autoLockOnTimeout={Boolean(state.auto_lock_on_timeout)}
           serverLockedOption={state.locked_option ?? questionData?.my_selected_option ?? null}
+          connected={!reconnecting}
+          paused={Boolean(state.paused)}
+          teamsLocked={state.teams_locked ?? 0}
+          activeTeamsCount={state.active_teams_count ?? state.teams_joined ?? 0}
           onLocked={handleLocked}
           onSessionReplaced={handleSessionReplaced}
         />
@@ -250,6 +414,9 @@ export function TeamApp() {
           leaderboardTop={leaderboard?.top ?? []}
           leaderboardMine={leaderboard?.mine ?? null}
           teamId={state.team_id}
+          autoAdvance={Boolean(state.auto_advance)}
+          phaseEndsAt={state.phase_ends_at}
+          paused={Boolean(state.paused)}
         />
       ) : (
         <FinishedScreen

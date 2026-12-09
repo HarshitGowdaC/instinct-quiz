@@ -1,4 +1,8 @@
 export type GamePhase = 'lobby' | 'open' | 'closed' | 'finished';
+export type FlowPhase = 'lobby' | 'open' | 'reveal' | 'gap' | 'finished';
+export type FlowMode = 'self_paced' | 'synced';
+export type ScoringMode = 'speed' | 'flat';
+export type TeamProgressStatus = 'not_started' | 'in_progress' | 'finished' | 'timed_out';
 
 export type OptionLetter = 'A' | 'B' | 'C' | 'D';
 
@@ -10,6 +14,7 @@ export interface LeaderboardEntry {
   total_ms: number;
   is_test?: boolean;
   eliminated?: boolean | null;
+  is_tied?: boolean;
 }
 
 export interface TeamSession {
@@ -21,21 +26,44 @@ export interface TeamSession {
 export interface TeamStateResponse {
   ok: boolean;
   error?: string;
+  flow_mode?: FlowMode;
+  scoring_mode?: ScoringMode;
+  base_points?: number;
+  speed_bonus_max?: number;
   phase?: GamePhase;
+  flow_phase?: FlowPhase;
   current_question_no?: number;
   question_ends_at?: string | null;
+  question_started_at?: string | null;
+  round_started_at?: string | null;
+  round_ends_at?: string | null;
+  round_window_minutes?: number;
+  phase_ends_at?: string | null;
   question_duration_s?: number;
+  reveal_seconds?: number;
+  gap_seconds?: number;
+  auto_advance?: boolean;
+  paused?: boolean;
+  paused_remaining_ms?: number | null;
   grace_ms?: number;
   server_now: string;
   team_id?: string;
   team_name?: string;
-  my_points?: number;
+  team_status?: TeamProgressStatus;
+  team_index?: number;
+  answered_count?: number;
+  my_points?: number | null;
   my_rank?: number | null;
   has_locked?: boolean;
   locked_option?: OptionLetter | null;
   teams_joined?: number;
+  active_teams_count?: number;
+  teams_locked?: number;
+  all_active_locked?: boolean;
   show_leaderboard_to_teams?: boolean;
+  show_leaderboard_during_round?: boolean;
   auto_lock_on_timeout?: boolean;
+  results_open?: boolean;
   final_revealed?: boolean;
   final_result?: {
     final_rank: number | null;
@@ -46,6 +74,7 @@ export interface TeamStateResponse {
 
 export interface QuestionPayload {
   question_no: number;
+  display_no?: number;
   body: string;
   option_a: string;
   option_b: string;
@@ -57,6 +86,10 @@ export interface CurrentQuestionResponse {
   ok: boolean;
   error?: string;
   phase?: GamePhase;
+  in_transition?: boolean;
+  next_starts_at?: string;
+  team_index?: number;
+  question_ends_at?: string;
   server_now: string;
   question?: QuestionPayload | null;
   my_selected_option?: OptionLetter | null;
@@ -65,11 +98,34 @@ export interface CurrentQuestionResponse {
   my_points?: number;
 }
 
+export interface RoundReviewItem {
+  display_no: number;
+  question_no: number;
+  body: string;
+  is_void: boolean;
+  selected_option: OptionLetter | null;
+  correct_option: OptionLetter;
+  explanation: string;
+  is_correct: boolean;
+  is_unanswered: boolean;
+  response_ms: number;
+  points: number;
+}
+
+export interface MissionBoardRow {
+  team_name: string;
+  status: TeamProgressStatus;
+  progress: number;
+  current_index: number;
+  points: number | null;
+}
+
 export interface SubmitAnswerResponse {
   ok: boolean;
   error?: string;
   status?: 'LOCKED' | 'ALREADY_LOCKED';
   option?: OptionLetter;
+  all_active_locked?: boolean;
   server_now: string;
 }
 
@@ -95,15 +151,35 @@ export interface FinalResultResponse {
 
 export interface PublicStateResponse {
   ok: boolean;
+  flow_mode?: FlowMode;
+  scoring_mode?: ScoringMode;
   phase: GamePhase;
+  flow_phase?: FlowPhase;
   current_question_no: number;
   question_ends_at: string | null;
+  round_started_at?: string | null;
+  round_ends_at?: string | null;
+  round_window_minutes?: number;
+  phase_ends_at?: string | null;
   question_duration_s: number;
+  reveal_seconds?: number;
+  gap_seconds?: number;
+  min_open_seconds?: number;
+  auto_advance?: boolean;
+  early_close_when_all_locked?: boolean;
+  paused?: boolean;
+  paused_remaining_ms?: number | null;
+  show_leaderboard_during_round?: boolean;
+  results_open?: boolean;
   final_revealed: boolean;
   eliminate_count: number;
   teams_joined: number;
+  active_teams_count?: number;
   teams_locked: number;
+  all_active_locked?: boolean;
   correct_option: OptionLetter | null;
+  option_counts?: Record<OptionLetter, number> | null;
+  mission_board?: MissionBoardRow[];
   leaderboard: LeaderboardEntry[];
   server_now: string;
 }
@@ -121,6 +197,9 @@ export interface AdminTeamRow {
   tab_leaves: number;
   final_rank: number | null;
   eliminated: boolean | null;
+  progress_status?: TeamProgressStatus;
+  current_index?: number;
+  question_ends_at?: string | null;
   points: number;
   rank: number | null;
 }
@@ -128,10 +207,30 @@ export interface AdminTeamRow {
 export interface AdminConfig {
   id: number;
   status: 'lobby' | 'question_open' | 'finished';
+  flow_mode?: FlowMode;
+  scoring_mode?: ScoringMode;
+  base_points?: number;
+  speed_bonus_max?: number;
+  round_window_minutes?: number;
+  transition_ms?: number;
+  show_leaderboard_during_round?: boolean;
+  results_open?: boolean;
+  round_started_at?: string | null;
+  round_ends_at?: string | null;
+  paused_at?: string | null;
+  flow_phase?: FlowPhase;
   current_question_no: number;
   question_started_at: string | null;
   question_ends_at: string | null;
+  phase_ends_at?: string | null;
   question_duration_s: number;
+  reveal_seconds?: number;
+  gap_seconds?: number;
+  min_open_seconds?: number;
+  auto_advance?: boolean;
+  early_close_when_all_locked?: boolean;
+  paused?: boolean;
+  paused_remaining_ms?: number | null;
   grace_ms: number;
   eliminate_count: number;
   auto_lock_on_timeout: boolean;

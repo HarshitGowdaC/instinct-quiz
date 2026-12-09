@@ -124,6 +124,99 @@ begin
     '33333333-3333-3333-3333-333333333333'
   ) and eliminated = true) = 1, 'Exactly bottom 1 team must be eliminated';
   assert (select eliminated from public.teams where id = '33333333-3333-3333-3333-333333333333') = true, 'Gamma Squad (#3) must be eliminated';
+
+  -- 3. Auto-advance state machine & edge cases (0004_auto_advance.sql)
+  -- Reset to Q1 open, only Alpha active (last_seen_at = now()), Beta & Gamma offline (> 20s)
+  update public.teams set last_seen_at = now() where id = '11111111-1111-1111-1111-111111111111';
+  update public.teams set last_seen_at = now() - interval '30 seconds' where id in ('22222222-2222-2222-2222-222222222222', '33333333-3333-3333-3333-333333333333');
+
+  -- Before min_open_seconds (started 2s ago), even with all active locked, advance_event stays open
+  update public.config
+  set status = 'question_open',
+      flow_phase = 'open',
+      current_question_no = 1,
+      question_started_at = now() - interval '2 seconds',
+      question_ends_at = now() + interval '58 seconds',
+      min_open_seconds = 10,
+      early_close_when_all_locked = true,
+      auto_advance = true,
+      paused = false
+  where id = 1;
+
+  perform public.advance_event();
+  assert (select flow_phase from public.config where id = 1) = 'open', 'Must not early-close before min_open_seconds';
+
+  -- After min_open_seconds (started 12s ago), all active (Alpha) locked -> transitions open -> reveal
+  update public.config set question_started_at = now() - interval '12 seconds' where id = 1;
+  perform public.advance_event();
+  assert (select flow_phase from public.config where id = 1) = 'reveal', 'Must early-close to reveal after min_open_seconds when all active locked';
+
+  -- Calling advance_event again immediately must NOT skip reveal
+  perform public.advance_event();
+  assert (select flow_phase from public.config where id = 1) = 'reveal', 'Idempotent advance_event must stay in reveal before phase_ends_at';
+
+  -- Paused must block advance_event even when phase_ends_at is in the past
+  update public.config set paused = true, phase_ends_at = now() - interval '5 seconds' where id = 1;
+  perform public.advance_event();
+  assert (select flow_phase from public.config where id = 1) = 'reveal', 'Paused must prevent advance_event from advancing';
+
+  -- Q15 gap -> finished (never opens Q16)
+  update public.config
+  set current_question_no = 15,
+      flow_phase = 'gap',
+      paused = false,
+      phase_ends_at = now() - interval '1 second'
+  where id = 1;
+  perform public.advance_event();
+  assert (select flow_phase from public.config where id = 1) = 'finished', 'Q15 gap must transition to finished';
+  assert (select current_question_no from public.config where id = 1) = 15, 'Must never open Q16';
+
+  -- 4. Admin reset test (0006_safeupdate_where_clauses.sql)
+  -- Simulate an admin session via request.jwt.claim.sub and call admin_reset_event('RESET')
+  insert into auth.users (id, email)
+  values ('99999999-9999-9999-9999-999999999999', 'test-admin@example.com')
+  on conflict (id) do nothing;
+
+  insert into public.admin_users (user_id)
+  values ('99999999-9999-9999-9999-999999999999')
+  on conflict (user_id) do nothing;
+
+  perform set_config('request.jwt.claim.sub', '99999999-9999-9999-9999-999999999999', true);
+
+  assert (public.admin_reset_event('RESET')->>'ok')::boolean = true, 'admin_reset_event must succeed';
+  assert (select count(*) from public.answers) = 0, 'answers must be empty after reset';
+  assert (select count(*) from public.event_log) = 1, 'event_log must contain only RESET_EVENT';
+  assert (select count(*) from public.teams) >= 3, 'teams must be preserved after reset';
+  assert (select count(*) from public.questions) = 15, 'questions must be preserved after reset';
+  assert (select status from public.config where id = 1) = 'lobby', 'status must be lobby';
+  assert (select flow_phase from public.config where id = 1) = 'lobby', 'flow_phase must be lobby';
+  assert (select current_question_no from public.config where id = 1) = 0, 'current_question_no must reset to 0';
+
+  -- 5. Speed scoring boundaries (0007_self_paced_and_speed_scoring.sql)
+  assert public.calculate_question_points(true, false, false, 0, 60000, 'speed', 500, 500) = 1000, '0ms must earn 1000';
+  assert public.calculate_question_points(true, false, false, 1, 60000, 'speed', 500, 500) = 1000, '1ms must earn 1000';
+  assert public.calculate_question_points(true, false, false, 10000, 60000, 'speed', 500, 500) = 917, '10s must earn 917';
+  assert public.calculate_question_points(true, false, false, 40000, 60000, 'speed', 500, 500) = 667, '40s must earn 667';
+  assert public.calculate_question_points(true, false, false, 60000, 60000, 'speed', 500, 500) = 500, '60s must earn 500';
+  assert public.calculate_question_points(true, false, false, 61500, 60000, 'speed', 500, 500) = 500, 'grace period clamped to 500';
+  assert public.calculate_question_points(false, false, false, 1000, 60000, 'speed', 500, 500) = 0, 'wrong must earn 0';
+  assert public.calculate_question_points(true, false, true, 60000, 60000, 'speed', 500, 500) = 0, 'unanswered must earn 0';
+  assert public.calculate_question_points(true, true, false, 1000, 60000, 'speed', 500, 500) = 0, 'voided must earn 0';
+
+  -- 6. Self-paced round start, per-team order, and no answer leak
+  perform public.admin_update_scoring_and_mode('self_paced', 'speed', 500, 500, 20, 0, false);
+  perform public.admin_start_round();
+  assert (select count(*) from public.team_progress) >= 3, 'team_progress rows created for active teams';
+
+  declare
+    v_tok1 uuid := (public.team_login('TESTAA', true)->>'session_token')::uuid;
+    v_q jsonb;
+  begin
+    perform public.team_begin_mission(v_tok1);
+    v_q := public.get_current_question(v_tok1);
+    assert (v_q ? 'correct_option') = false, 'self_paced get_current_question must not leak correct_option';
+    assert (v_q ? 'explanation') = false, 'self_paced get_current_question must not leak explanation';
+  end;
 end $$;
 
 rollback;

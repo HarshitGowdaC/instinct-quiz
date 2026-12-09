@@ -1,51 +1,94 @@
 import { isMockMode, supabase } from './supabase';
 import { sharedServerClock } from './time';
-import { mockRpc } from './mockBackend';
 import type { ParsedQuestionRow, ParsedTeamRow } from './csv';
 import type {
   AdminDashboardResponse,
   CurrentQuestionResponse,
   FinalResultResponse,
+  FlowMode,
   LeaderboardResponse,
   OptionLetter,
   PublicStateResponse,
+  RoundReviewItem,
+  ScoringMode,
   SubmitAnswerResponse,
   TeamStateResponse,
 } from './types';
 
+async function getMockRpc() {
+  const mod = await import('./mockBackend');
+  return mod.mockRpc;
+}
+
+const MAX_CONCURRENT_RPCS = 4;
+let activeRpcCount = 0;
+const rpcWaitQueue: Array<() => void> = [];
+
+async function acquireRpcSlot(): Promise<void> {
+  if (activeRpcCount < MAX_CONCURRENT_RPCS) {
+    activeRpcCount++;
+    return;
+  }
+  await new Promise<void>((resolve) => rpcWaitQueue.push(resolve));
+  activeRpcCount++;
+}
+
+function releaseRpcSlot(): void {
+  activeRpcCount = Math.max(0, activeRpcCount - 1);
+  const next = rpcWaitQueue.shift();
+  if (next) next();
+}
+
 async function callRpc<T>(
   fnName: string,
-  params?: Record<string, unknown>
+  params?: Record<string, unknown>,
+  retries = 0
 ): Promise<T> {
   if (!supabase) {
     throw new Error('SUPABASE_NOT_CONFIGURED');
   }
-  const sendMs = Date.now();
-  const { data, error } = await supabase.rpc(fnName, params ?? {});
-  const receiptMs = Date.now();
-  if (error) {
-    throw new Error(error.message || `RPC ${fnName} failed`);
+
+  let lastError: Error | null = null;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    await acquireRpcSlot();
+    try {
+      const sendMs = Date.now();
+      const { data, error } = await supabase.rpc(fnName, params ?? {});
+      const receiptMs = Date.now();
+      if (error) {
+        throw new Error(error.message || `RPC ${fnName} failed`);
+      }
+      const result = data as T;
+      if (
+        result &&
+        typeof result === 'object' &&
+        'server_now' in result &&
+        typeof (result as { server_now?: unknown }).server_now === 'string'
+      ) {
+        sharedServerClock.recordSample(
+          (result as { server_now: string }).server_now,
+          sendMs,
+          receiptMs
+        );
+      }
+      return result;
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(`RPC ${fnName} failed`);
+      if (attempt < retries) {
+        const backoff = Math.min(3000, 350 * Math.pow(2, attempt) + Math.floor(Math.random() * 250));
+        await new Promise((r) => setTimeout(r, backoff));
+      }
+    } finally {
+      releaseRpcSlot();
+    }
   }
-  const result = data as T;
-  if (
-    result &&
-    typeof result === 'object' &&
-    'server_now' in result &&
-    typeof (result as { server_now?: unknown }).server_now === 'string'
-  ) {
-    sharedServerClock.recordSample(
-      (result as { server_now: string }).server_now,
-      sendMs,
-      receiptMs
-    );
-  }
-  return result;
+  throw lastError ?? new Error(`RPC ${fnName} failed`);
 }
 
 export const rpc = {
   async teamLogin(code: string, takeover = false) {
-    if (isMockMode) {
-      return mockRpc.team_login(code, takeover);
+    if (import.meta.env.DEV && isMockMode) {
+      return (await getMockRpc()).team_login(code, takeover);
     }
     return callRpc<{
       ok: boolean;
@@ -58,7 +101,7 @@ export const rpc = {
   },
 
   async teamHeartbeat(token: string) {
-    if (isMockMode) return mockRpc.team_heartbeat(token);
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).team_heartbeat(token);
     return callRpc<{
       ok: boolean;
       error?: string;
@@ -74,20 +117,20 @@ export const rpc = {
   },
 
   async recordTabLeave(token: string) {
-    if (isMockMode) return mockRpc.record_tab_leave(token);
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).record_tab_leave(token);
     return callRpc<{ ok: boolean; error?: string; server_now: string }>('record_tab_leave', {
       p_token: token,
     });
   },
 
   async getState(token: string): Promise<TeamStateResponse> {
-    if (isMockMode) return mockRpc.get_state(token);
-    return callRpc<TeamStateResponse>('get_state', { p_token: token });
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).get_state(token);
+    return callRpc<TeamStateResponse>('get_state', { p_token: token }, 2);
   },
 
   async getCurrentQuestion(token: string): Promise<CurrentQuestionResponse> {
-    if (isMockMode) return mockRpc.get_current_question(token);
-    return callRpc<CurrentQuestionResponse>('get_current_question', { p_token: token });
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).get_current_question(token);
+    return callRpc<CurrentQuestionResponse>('get_current_question', { p_token: token }, 2);
   },
 
   async submitAnswer(
@@ -95,7 +138,9 @@ export const rpc = {
     questionNo: number,
     option: OptionLetter
   ): Promise<SubmitAnswerResponse> {
-    if (isMockMode) return mockRpc.submit_answer(token, questionNo, option);
+    if (import.meta.env.DEV && isMockMode) {
+      return (await getMockRpc()).submit_answer(token, questionNo, option);
+    }
     return callRpc<SubmitAnswerResponse>('submit_answer', {
       p_token: token,
       p_question_no: questionNo,
@@ -104,52 +149,180 @@ export const rpc = {
   },
 
   async getLeaderboard(token: string): Promise<LeaderboardResponse> {
-    if (isMockMode) return mockRpc.get_leaderboard(token);
-    return callRpc<LeaderboardResponse>('get_leaderboard', { p_token: token });
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).get_leaderboard(token);
+    return callRpc<LeaderboardResponse>('get_leaderboard', { p_token: token }, 2);
   },
 
   async getFinalResult(token: string): Promise<FinalResultResponse> {
-    if (isMockMode) return mockRpc.get_final_result(token);
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).get_final_result(token);
     return callRpc<FinalResultResponse>('get_final_result', { p_token: token });
   },
 
+  async teamBeginMission(token: string) {
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).team_begin_mission(token);
+    return callRpc<{ ok: boolean; error?: string; server_now: string }>('team_begin_mission', {
+      p_token: token,
+    });
+  },
+
+  async teamAdvance(token: string) {
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).team_advance(token);
+    return callRpc<{ ok: boolean; error?: string; server_now: string }>('team_advance', {
+      p_token: token,
+    });
+  },
+
+  async getRoundReview(token: string) {
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).get_round_review(token);
+    return callRpc<{ ok: boolean; error?: string; items?: RoundReviewItem[]; server_now: string }>(
+      'get_round_review',
+      { p_token: token }
+    );
+  },
+
   async getPublicState(): Promise<PublicStateResponse> {
-    if (isMockMode) return mockRpc.get_public_state();
-    return callRpc<PublicStateResponse>('get_public_state');
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).get_public_state();
+    return callRpc<PublicStateResponse>('get_public_state', undefined, 2);
+  },
+
+  async advanceEvent(): Promise<PublicStateResponse> {
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).advance_event();
+    return callRpc<PublicStateResponse>('advance_event', undefined, 1);
   },
 
   async adminCheckStatus(): Promise<{ ok: boolean; is_admin: boolean }> {
-    if (isMockMode) return { ok: true, is_admin: mockRpc.admin_is_signed_in() };
+    if (import.meta.env.DEV && isMockMode) {
+      return { ok: true, is_admin: (await getMockRpc()).admin_is_signed_in() };
+    }
     return callRpc<{ ok: boolean; is_admin: boolean; server_now: string }>('admin_check_status');
   },
 
   async adminGetDashboard(): Promise<AdminDashboardResponse> {
-    if (isMockMode) return mockRpc.admin_get_dashboard();
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_get_dashboard();
     return callRpc<AdminDashboardResponse>('admin_get_dashboard');
   },
 
   async adminOpenQuestion(questionNo: number, expectedCurrent: number) {
-    if (isMockMode) return mockRpc.admin_open_question(questionNo, expectedCurrent);
+    if (import.meta.env.DEV && isMockMode) {
+      return (await getMockRpc()).admin_open_question(questionNo, expectedCurrent);
+    }
     return callRpc<{ ok: boolean; error?: string; server_now?: string }>('admin_open_question', {
       p_question_no: questionNo,
       p_expected_current: expectedCurrent,
     });
   },
 
+  async adminStartRound() {
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_start_round();
+    return callRpc<{ ok: boolean; error?: string; server_now?: string }>('admin_start_round');
+  },
+
+  async adminSetPause(paused: boolean) {
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_set_pause(paused);
+    return callRpc<{ ok: boolean; error?: string; paused?: boolean; server_now?: string }>(
+      'admin_set_pause',
+      { p_paused: paused }
+    );
+  },
+
+  async adminUpdateFlowSettings(opts: {
+    auto_advance?: boolean;
+    reveal_seconds?: number;
+    gap_seconds?: number;
+    min_open_seconds?: number;
+    early_close_when_all_locked?: boolean;
+  }) {
+    if (import.meta.env.DEV && isMockMode) {
+      return (await getMockRpc()).admin_update_flow_settings(opts);
+    }
+    return callRpc<{ ok: boolean; error?: string; server_now?: string }>(
+      'admin_update_flow_settings',
+      {
+        p_auto_advance: opts.auto_advance ?? null,
+        p_reveal_seconds: opts.reveal_seconds ?? null,
+        p_gap_seconds: opts.gap_seconds ?? null,
+        p_min_open_seconds: opts.min_open_seconds ?? null,
+        p_early_close: opts.early_close_when_all_locked ?? null,
+      }
+    );
+  },
+
+  async adminSkipToNext() {
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_skip_to_next();
+    return callRpc<{ ok: boolean; error?: string; server_now?: string }>('admin_skip_to_next');
+  },
+
+  async adminExtendTeam(teamId: string, seconds: number, reason: string) {
+    if (import.meta.env.DEV && isMockMode) {
+      return (await getMockRpc()).admin_extend_team(teamId, seconds, reason);
+    }
+    return callRpc<{ ok: boolean; error?: string; server_now?: string }>('admin_extend_team', {
+      p_team_id: teamId,
+      p_seconds: seconds,
+      p_reason: reason,
+    });
+  },
+
+  async adminEndRoundNow() {
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_end_round_now();
+    return callRpc<{ ok: boolean; error?: string; server_now?: string }>('admin_end_round_now');
+  },
+
+  async adminOpenResults() {
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_open_results();
+    return callRpc<{ ok: boolean; error?: string; server_now?: string }>('admin_open_results');
+  },
+
+  async adminUpdateScoringAndMode(opts: {
+    flow_mode?: FlowMode;
+    scoring_mode?: ScoringMode;
+    base_points?: number;
+    speed_bonus_max?: number;
+    round_window_minutes?: number;
+    transition_ms?: number;
+    show_leaderboard_during_round?: boolean;
+  }) {
+    if (import.meta.env.DEV && isMockMode) {
+      return (await getMockRpc()).admin_update_scoring_and_mode(opts);
+    }
+    return callRpc<{ ok: boolean; error?: string; server_now?: string }>(
+      'admin_update_scoring_and_mode',
+      {
+        p_flow_mode: opts.flow_mode ?? null,
+        p_scoring_mode: opts.scoring_mode ?? null,
+        p_base_points: opts.base_points ?? null,
+        p_speed_bonus_max: opts.speed_bonus_max ?? null,
+        p_round_window_minutes: opts.round_window_minutes ?? null,
+        p_transition_ms: opts.transition_ms ?? null,
+        p_show_leaderboard_during_round: opts.show_leaderboard_during_round ?? null,
+      }
+    );
+  },
+
+  async adminVoidQuestion(questionNo: number, isVoid: boolean) {
+    if (import.meta.env.DEV && isMockMode) {
+      return (await getMockRpc()).admin_void_question(questionNo, isVoid);
+    }
+    return callRpc<{ ok: boolean; error?: string; server_now?: string }>('admin_void_question', {
+      p_question_no: questionNo,
+      p_is_void: isVoid,
+    });
+  },
+
   async adminExtend(seconds: number) {
-    if (isMockMode) return mockRpc.admin_extend(seconds);
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_extend(seconds);
     return callRpc<{ ok: boolean; error?: string; server_now?: string }>('admin_extend', {
       p_seconds: seconds,
     });
   },
 
   async adminEndQuestion() {
-    if (isMockMode) return mockRpc.admin_end_question();
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_end_question();
     return callRpc<{ ok: boolean; error?: string; server_now?: string }>('admin_end_question');
   },
 
   async adminFinish() {
-    if (isMockMode) return mockRpc.admin_finish();
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_finish();
     return callRpc<{
       ok: boolean;
       error?: string;
@@ -160,7 +333,7 @@ export const rpc = {
   },
 
   async adminRevealFinal() {
-    if (isMockMode) return mockRpc.admin_reveal_final();
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_reveal_final();
     return callRpc<{ ok: boolean; error?: string; server_now?: string }>('admin_reveal_final');
   },
 
@@ -170,7 +343,7 @@ export const rpc = {
     duration_s?: number;
     eliminate_count?: number;
   }) {
-    if (isMockMode) return mockRpc.admin_set_option(opts);
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_set_option(opts);
     return callRpc<{ ok: boolean; error?: string; server_now?: string }>('admin_set_option', {
       p_show_leaderboard: opts.show_leaderboard ?? null,
       p_auto_lock: opts.auto_lock ?? null,
@@ -180,7 +353,7 @@ export const rpc = {
   },
 
   async adminResetEvent(confirm: string) {
-    if (isMockMode) return mockRpc.admin_reset_event(confirm);
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_reset_event(confirm);
     return callRpc<{ ok: boolean; error?: string; server_now?: string }>('admin_reset_event', {
       p_confirm: confirm,
     });
@@ -190,7 +363,9 @@ export const rpc = {
     teamName: string,
     members?: string
   ): Promise<{ ok: boolean; error?: string; team_code?: string }> {
-    if (isMockMode) return mockRpc.admin_create_team(teamName, members);
+    if (import.meta.env.DEV && isMockMode) {
+      return (await getMockRpc()).admin_create_team(teamName, members);
+    }
     return callRpc<{ ok: boolean; error?: string; team_code?: string }>('admin_create_team', {
       p_team_name: teamName,
       p_members: members ?? null,
@@ -200,45 +375,51 @@ export const rpc = {
   async adminImportTeams(
     rows: ParsedTeamRow[]
   ): Promise<{ ok: boolean; error?: string; created?: number }> {
-    if (isMockMode) return mockRpc.admin_import_teams(rows);
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_import_teams(rows);
     return callRpc<{ ok: boolean; error?: string; created?: number }>('admin_import_teams', {
       p_rows: rows,
     });
   },
 
   async adminRemoveTeam(teamId: string) {
-    if (isMockMode) return mockRpc.admin_remove_team(teamId);
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_remove_team(teamId);
     return callRpc<{ ok: boolean; error?: string }>('admin_remove_team', { p_team_id: teamId });
   },
 
   async adminRestoreTeam(teamId: string) {
-    if (isMockMode) return mockRpc.admin_restore_team(teamId);
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_restore_team(teamId);
     return callRpc<{ ok: boolean; error?: string }>('admin_restore_team', { p_team_id: teamId });
   },
 
   async adminResetDeviceLock(teamId: string) {
-    if (isMockMode) return mockRpc.admin_reset_device_lock(teamId);
+    if (import.meta.env.DEV && isMockMode) {
+      return (await getMockRpc()).admin_reset_device_lock(teamId);
+    }
     return callRpc<{ ok: boolean; error?: string }>('admin_reset_device_lock', {
       p_team_id: teamId,
     });
   },
 
   async adminRegenerateCode(teamId: string) {
-    if (isMockMode) return mockRpc.admin_regenerate_code(teamId);
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_regenerate_code(teamId);
     return callRpc<{ ok: boolean; error?: string; team_code?: string }>('admin_regenerate_code', {
       p_team_id: teamId,
     });
   },
 
   async adminImportQuestions(rows: ParsedQuestionRow[]) {
-    if (isMockMode) return mockRpc.admin_import_questions(rows);
+    if (import.meta.env.DEV && isMockMode) {
+      return (await getMockRpc()).admin_import_questions(rows);
+    }
     return callRpc<{ ok: boolean; error?: string; imported?: number }>('admin_import_questions', {
       p_rows: rows,
     });
   },
 
   async adminBoundaryOverride(winnerTeamId: string, loserTeamId: string) {
-    if (isMockMode) return mockRpc.admin_boundary_override(winnerTeamId, loserTeamId);
+    if (import.meta.env.DEV && isMockMode) {
+      return (await getMockRpc()).admin_boundary_override(winnerTeamId, loserTeamId);
+    }
     return callRpc<{ ok: boolean; error?: string }>('admin_boundary_override', {
       p_winner_team_id: winnerTeamId,
       p_loser_team_id: loserTeamId,
@@ -246,40 +427,48 @@ export const rpc = {
   },
 
   async adminExportLeaderboard(includeTest = false) {
-    if (isMockMode) return mockRpc.admin_export_leaderboard(includeTest);
+    if (import.meta.env.DEV && isMockMode) {
+      return (await getMockRpc()).admin_export_leaderboard(includeTest);
+    }
     return callRpc<{ ok: boolean; error?: string; rows?: unknown[] }>('admin_export_leaderboard', {
       p_include_test: includeTest,
     });
   },
 
   async adminExportAnswers(includeTest = false) {
-    if (isMockMode) return mockRpc.admin_export_answers(includeTest);
+    if (import.meta.env.DEV && isMockMode) {
+      return (await getMockRpc()).admin_export_answers(includeTest);
+    }
     return callRpc<{ ok: boolean; error?: string; rows?: unknown[] }>('admin_export_answers', {
       p_include_test: includeTest,
     });
   },
 
   async adminExportEventLog() {
-    if (isMockMode) return mockRpc.admin_export_event_log();
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_export_event_log();
     return callRpc<{ ok: boolean; error?: string; rows?: unknown[] }>('admin_export_event_log');
   },
 
   async adminCreateTestTeams(count: number) {
-    if (isMockMode) return mockRpc.admin_create_test_teams(count);
+    if (import.meta.env.DEV && isMockMode) {
+      return (await getMockRpc()).admin_create_test_teams(count);
+    }
     return callRpc<{ ok: boolean; error?: string; created?: number }>('admin_create_test_teams', {
       p_count: count,
     });
   },
 
   async adminSimulateAnswers(questionNo: number) {
-    if (isMockMode) return mockRpc.admin_simulate_answers(questionNo);
+    if (import.meta.env.DEV && isMockMode) {
+      return (await getMockRpc()).admin_simulate_answers(questionNo);
+    }
     return callRpc<{ ok: boolean; error?: string; simulated?: number }>('admin_simulate_answers', {
       p_question_no: questionNo,
     });
   },
 
   async adminDeleteTestData() {
-    if (isMockMode) return mockRpc.admin_delete_test_data();
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_delete_test_data();
     return callRpc<{ ok: boolean; error?: string; deleted_teams?: number }>(
       'admin_delete_test_data'
     );

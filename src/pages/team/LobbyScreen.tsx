@@ -1,3 +1,5 @@
+import { Badge, Panel, Stat } from '../../components/ui';
+
 interface LobbyScreenProps {
   teamName: string;
   teamsJoined: number;
@@ -6,37 +8,53 @@ interface LobbyScreenProps {
 
 export function LobbyScreen({ teamName, teamsJoined, connected }: LobbyScreenProps) {
   return (
-    <div className="border-4 border-black bg-white p-5 sm:p-6 space-y-5">
-      <div className="flex items-center justify-between gap-2 border-b-2 border-black pb-3">
-        <span className="text-xs font-bold uppercase tracking-wider">STAND BY</span>
-        <span className="flex items-center gap-1.5 text-xs font-bold uppercase">
-          <span
-            className={`inline-block w-2.5 h-2.5 rounded-full border border-black ${
-              connected ? 'bg-emerald-500' : 'bg-amber-500'
-            }`}
-          />
-          {connected ? 'CONNECTED' : 'RECONNECTING...'}
-        </span>
-      </div>
+    <Panel
+      label="STANDBY // PRE-DEPLOYMENT"
+      rightSlot={
+        <Badge tone={connected ? 'green' : 'amber'}>
+          {connected ? 'LINK ACTIVE' : 'RECONNECTING'}
+        </Badge>
+      }
+    >
+      <div className="space-y-6 py-2">
+        <div className="flex items-center gap-4">
+          <div className="relative w-12 h-12 shrink-0 flex items-center justify-center">
+            <span
+              aria-hidden="true"
+              className="absolute inset-0 rounded-full border border-[var(--accent-amber)] animate-radar"
+            />
+            <span
+              aria-hidden="true"
+              className="w-3 h-3 rounded-full bg-[var(--accent-amber)]"
+            />
+          </div>
+          <div className="min-w-0">
+            <p className="font-mono-tech text-[11px] font-bold uppercase tracking-widest text-[var(--text-muted)]">
+              REGISTERED UNIT
+            </p>
+            <h1 className="font-display text-3xl sm:text-4xl uppercase truncate text-[var(--text-primary)]">
+              {teamName}
+            </h1>
+          </div>
+        </div>
 
-      <div>
-        <p className="text-xs font-bold uppercase tracking-wider mb-1">REGISTERED TEAM</p>
-        <h1 className="font-display text-3xl sm:text-4xl uppercase break-words">{teamName}</h1>
-      </div>
+        <div className="border border-[var(--border-hairline)] bg-[var(--bg-console)] p-4 space-y-1">
+          <p className="font-mono-tech text-sm font-bold text-[var(--accent-amber)]">
+            Waiting for the host to open the next scenario
+          </p>
+          <p className="text-xs text-[var(--text-muted)]">
+            Keep this screen open. Scenarios deploy automatically when the host starts.
+          </p>
+        </div>
 
-      <div className="border-2 border-black p-4 bg-neutral-100">
-        <p className="text-sm font-bold uppercase tracking-wide">
-          Waiting for the host to begin
-        </p>
-        <p className="text-xs mt-1">
-          Keep this screen open. Questions will appear automatically.
-        </p>
+        <div className="border-t border-[var(--border-hairline)] pt-4 flex items-center justify-between">
+          <Stat label="UNITS ONLINE" value={teamsJoined} accent="amber" />
+          <div className="text-right font-mono-tech text-xs text-[var(--text-muted)]">
+            <p>15 SCENARIOS</p>
+            <p>ONE LOCK PER UNIT</p>
+          </div>
+        </div>
       </div>
-
-      <div className="flex items-center justify-between border-t-2 border-black pt-3 text-xs font-bold uppercase">
-        <span>TEAMS JOINED</span>
-        <span className="font-display text-2xl">{teamsJoined}</span>
-      </div>
-    </div>
+    </Panel>
   );
 }

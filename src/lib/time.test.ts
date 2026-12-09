@@ -58,4 +58,25 @@ describe('server-time offset module', () => {
     expect(clock.getRemainingMs(endsAt, skewedPhoneNow)).toBe(45_000);
     expect(computeRemainingMs(endsAt, clock.getOffsetMs(), skewedPhoneNow + 50_000)).toBe(0);
   });
+
+  it('server timer wins when device clock is 5 minutes fast or 5 minutes slow', () => {
+    const realServerNow = 1_700_000_100_000;
+    const endsAt = new Date(realServerNow + 30_000).toISOString();
+
+    for (const skewMs of [300_000, -300_000]) {
+      const clock = new ServerClock();
+      const origNow = Date.now;
+      Date.now = () => realServerNow + skewMs;
+      try {
+        clock.recordSample(
+          new Date(realServerNow).toISOString(),
+          Date.now() - 20,
+          Date.now() + 20
+        );
+        expect(clock.getRemainingMs(endsAt)).toBe(30_000);
+      } finally {
+        Date.now = origNow;
+      }
+    }
+  });
 });

@@ -1,5 +1,6 @@
 import { formatMs } from '../lib/time';
 import type { LeaderboardEntry } from '../lib/types';
+import { Badge, Panel } from './ui';
 
 interface LeaderboardTableProps {
   rows: LeaderboardEntry[];
@@ -17,46 +18,52 @@ export function LeaderboardTable({
   const myInTop = myRow && rows.some((r) => r.team_id === myRow.team_id);
 
   return (
-    <div className="border-2 border-black bg-white">
-      <div className="bg-black text-white px-3 py-2 text-xs font-bold uppercase tracking-wider flex justify-between">
-        <span>STANDINGS</span>
-        <span>PTS / TIME</span>
-      </div>
+    <Panel
+      label="STANDINGS"
+      rightSlot={
+        <span className="font-mono-tech text-[11px] text-[var(--text-muted)]">PTS / TIME</span>
+      }
+    >
       {rows.length === 0 ? (
-        <div className="p-4 text-xs font-bold text-center">NO SCORES RECORDED YET.</div>
+        <p className="py-4 text-center font-mono-tech text-xs text-[var(--text-muted)]">
+          NO SCORES RECORDED YET.
+        </p>
       ) : (
-        <div className="divide-y-2 divide-black">
+        <div className="divide-y divide-[var(--border-hairline)] -m-4">
           {rows.map((row) => {
             const isMine = myTeamId && row.team_id === myTeamId;
             return (
               <div
                 key={`${row.rank}-${row.team_name}`}
-                className={`px-3 py-2 flex items-center justify-between gap-2 text-sm ${
-                  isMine ? 'bg-black text-white font-bold' : 'bg-white text-black'
+                className={`px-4 py-2.5 flex items-center justify-between gap-2 text-sm ${
+                  isMine
+                    ? 'bg-[var(--accent-amber)]/15 border-l-2 border-l-[var(--accent-amber)] text-[var(--text-primary)] font-bold'
+                    : 'text-[var(--text-primary)]'
                 }`}
               >
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="w-7 shrink-0 font-bold tabular-nums">#{row.rank}</span>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-7 shrink-0 font-mono-tech text-xs font-bold tabular-nums text-[var(--accent-amber)]">
+                    #{row.rank}
+                  </span>
                   <span
                     className={`truncate ${
-                      showElimination && row.eliminated ? 'line-through opacity-70' : ''
+                      showElimination && row.eliminated
+                        ? 'line-through text-[var(--text-muted)]'
+                        : ''
                     }`}
                   >
                     {row.team_name}
                   </span>
-                  {showElimination && row.eliminated !== null && row.eliminated !== undefined && (
-                    <span
-                      className={`text-[10px] px-1.5 py-0.5 border font-bold uppercase shrink-0 ${
-                        row.eliminated
-                          ? 'border-black bg-white text-black'
-                          : 'border-black bg-black text-white'
-                      }`}
-                    >
-                      {row.eliminated ? 'ELIMINATED' : 'ADVANCE'}
-                    </span>
-                  )}
+                  {row.is_tied && <Badge tone="amber">TIE</Badge>}
+                  {showElimination &&
+                    row.eliminated !== null &&
+                    row.eliminated !== undefined && (
+                      <Badge tone={row.eliminated ? 'red' : 'green'}>
+                        {row.eliminated ? 'ELIMINATED' : 'SAFE'}
+                      </Badge>
+                    )}
                 </div>
-                <div className="shrink-0 tabular-nums font-bold text-xs sm:text-sm">
+                <div className="shrink-0 font-mono-tech tabular-nums font-bold text-xs">
                   {row.points} pts · {formatMs(row.total_ms)}
                 </div>
               </div>
@@ -64,18 +71,20 @@ export function LeaderboardTable({
           })}
 
           {myRow && !myInTop && (
-            <div className="px-3 py-2 flex items-center justify-between gap-2 text-sm bg-black text-white font-bold border-t-4 border-double border-white">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="w-7 shrink-0 tabular-nums">#{myRow.rank}</span>
+            <div className="px-4 py-2.5 flex items-center justify-between gap-2 text-sm bg-[var(--accent-amber)]/15 border-t-2 border-t-[var(--accent-amber)] font-bold">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-7 shrink-0 font-mono-tech text-xs tabular-nums text-[var(--accent-amber)]">
+                  #{myRow.rank}
+                </span>
                 <span className="truncate">{myRow.team_name} (YOU)</span>
               </div>
-              <div className="shrink-0 tabular-nums text-xs sm:text-sm">
+              <div className="shrink-0 font-mono-tech tabular-nums text-xs">
                 {myRow.points} pts · {formatMs(myRow.total_ms)}
               </div>
             </div>
           )}
         </div>
       )}
-    </div>
+    </Panel>
   );
 }

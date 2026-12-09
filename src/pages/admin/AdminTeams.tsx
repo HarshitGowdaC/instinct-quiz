@@ -1,18 +1,35 @@
 import { useState, type ChangeEvent, type FormEvent } from 'react';
+import { Badge, Button, Panel, Table, Toast } from '../../components/ui';
 import { parseTeamsCsv } from '../../lib/csv';
 import { rpc } from '../../lib/rpc';
+import { sharedServerClock } from '../../lib/time';
 import type { AdminTeamRow } from '../../lib/types';
 
 interface AdminTeamsProps {
   teams: AdminTeamRow[];
+  notLockedTeams: string[];
+  currentQuestionNo: number;
   onRefresh: () => Promise<void>;
 }
 
-export function AdminTeams({ teams, onRefresh }: AdminTeamsProps) {
+export function AdminTeams({
+  teams,
+  notLockedTeams,
+  currentQuestionNo,
+  onRefresh,
+}: AdminTeamsProps) {
   const [name, setName] = useState('');
   const [members, setMembers] = useState('');
-  const [msg, setMsg] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [msg, setMsg] = useState<{ tone: 'green' | 'red'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const notLockedSet = new Set(notLockedTeams);
+  const filtered = teams.filter(
+    (t) =>
+      t.team_name.toLowerCase().includes(search.toLowerCase()) ||
+      t.team_code.toLowerCase().includes(search.toLowerCase())
+  );
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
@@ -22,12 +39,12 @@ export function AdminTeams({ teams, onRefresh }: AdminTeamsProps) {
     try {
       const res = await rpc.adminCreateTeam(name, members);
       if (res.ok) {
-        setMsg(`Created team "${name.trim()}" with code ${res.team_code}`);
+        setMsg({ tone: 'green', text: `Created team "${name.trim()}" (${res.team_code})` });
         setName('');
         setMembers('');
         await onRefresh();
       } else {
-        setMsg(`Error: ${res.error}`);
+        setMsg({ tone: 'red', text: `Error: ${res.error}` });
       }
     } finally {
       setBusy(false);
@@ -42,32 +59,34 @@ export function AdminTeams({ teams, onRefresh }: AdminTeamsProps) {
       const text = await file.text();
       const parsed = parseTeamsCsv(text);
       if (parsed.errors.length > 0) {
-        setMsg(`CSV errors: ${parsed.errors.slice(0, 3).join('; ')}`);
+        setMsg({ tone: 'red', text: `CSV errors: ${parsed.errors.slice(0, 3).join('; ')}` });
         return;
       }
       setBusy(true);
       const res = await rpc.adminImportTeams(parsed.rows);
       if (res.ok) {
-        setMsg(`Imported ${res.created} teams.`);
+        setMsg({ tone: 'green', text: `Imported ${res.created} teams.` });
         await onRefresh();
       } else {
-        setMsg(`Import failed: ${res.error}`);
+        setMsg({ tone: 'red', text: `Import failed: ${res.error}` });
       }
     } catch (err) {
-      setMsg(err instanceof Error ? err.message : 'Failed to parse CSV');
+      setMsg({ tone: 'red', text: err instanceof Error ? err.message : 'Failed to parse CSV' });
     } finally {
       setBusy(false);
       e.target.value = '';
     }
   };
 
-  const runTeamAction = async (fn: () => Promise<{ ok?: boolean; error?: string; team_code?: string }>) => {
+  const runTeamAction = async (
+    fn: () => Promise<{ ok?: boolean; error?: string; team_code?: string }>
+  ) => {
     setBusy(true);
     setMsg(null);
     try {
       const res = await fn();
-      if (!res.ok) setMsg(`Error: ${res.error}`);
-      else if (res.team_code) setMsg(`New code generated: ${res.team_code}`);
+      if (!res.ok) setMsg({ tone: 'red', text: `Error: ${res.error}` });
+      else if (res.team_code) setMsg({ tone: 'green', text: `New code: ${res.team_code}` });
       await onRefresh();
     } finally {
       setBusy(false);
@@ -75,90 +94,144 @@ export function AdminTeams({ teams, onRefresh }: AdminTeamsProps) {
   };
 
   return (
-    <div className="space-y-5">
-      {msg && (
-        <div className="border-2 border-black bg-black text-white p-3 text-xs font-bold">{msg}</div>
-      )}
+    <div className="space-y-4">
+      {msg && <Toast tone={msg.tone} message={msg.text} />}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <form onSubmit={handleCreate} className="border-4 border-black bg-white p-4 space-y-3">
-          <p className="text-xs font-bold uppercase tracking-wider">ADD SINGLE TEAM</p>
-          <input
-            type="text"
-            required
-            maxLength={80}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Team Name"
-            className="w-full border-2 border-black px-3 py-2 text-sm"
-          />
-          <input
-            type="text"
-            value={members}
-            onChange={(e) => setMembers(e.target.value)}
-            placeholder="Members (optional)"
-            className="w-full border-2 border-black px-3 py-2 text-sm"
-          />
-          <button
-            type="submit"
-            disabled={busy}
-            className="w-full py-2.5 bg-black text-white text-xs font-bold uppercase"
-          >
-            CREATE TEAM
-          </button>
-        </form>
+        <Panel label="ADD SINGLE TEAM">
+          <form onSubmit={handleCreate} className="space-y-3">
+            <input
+              type="text"
+              required
+              maxLength={80}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Team Name"
+              className="w-full border border-[var(--border-hairline)] bg-[var(--bg-console)] px-3 py-2.5 text-sm"
+            />
+            <input
+              type="text"
+              value={members}
+              onChange={(e) => setMembers(e.target.value)}
+              placeholder="Members (optional)"
+              className="w-full border border-[var(--border-hairline)] bg-[var(--bg-console)] px-3 py-2.5 text-sm"
+            />
+            <Button type="submit" fullWidth disabled={busy}>
+              CREATE TEAM
+            </Button>
+          </form>
+        </Panel>
 
-        <div className="border-4 border-black bg-white p-4 space-y-3">
-          <p className="text-xs font-bold uppercase tracking-wider">IMPORT TEAMS CSV</p>
-          <p className="text-xs">
-            Required header: <code>team_name,members</code> (max 1 MB).
-          </p>
-          <input
-            type="file"
-            accept=".csv,text/csv"
-            disabled={busy}
-            onChange={(e) => void handleCsvUpload(e)}
-            className="block w-full text-xs file:mr-3 file:py-2 file:px-3 file:border-2 file:border-black file:bg-black file:text-white file:font-bold file:uppercase"
-          />
-        </div>
+        <Panel label="IMPORT TEAMS CSV">
+          <div className="space-y-3">
+            <p className="font-mono-tech text-xs text-[var(--text-muted)]">
+              Header: <code>team_name,members</code> (max 1 MB).
+            </p>
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              disabled={busy}
+              onChange={(e) => void handleCsvUpload(e)}
+              className="block w-full text-xs font-mono-tech file:mr-3 file:py-2.5 file:px-3 file:border file:border-[var(--accent-amber)] file:bg-[var(--accent-amber)] file:text-[var(--bg-console)] file:font-bold file:uppercase"
+            />
+          </div>
+        </Panel>
       </div>
 
-      <div className="border-4 border-black bg-white overflow-x-auto">
-        <table className="w-full text-left border-collapse text-xs">
-          <thead>
-            <tr className="bg-black text-white uppercase">
-              <th className="p-2.5">RANK</th>
-              <th className="p-2.5">TEAM</th>
-              <th className="p-2.5">CODE</th>
-              <th className="p-2.5">STATUS</th>
-              <th className="p-2.5">LEAVES</th>
-              <th className="p-2.5">PTS</th>
-              <th className="p-2.5">ACTIONS</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y-2 divide-black">
-            {teams.map((t) => (
-              <tr key={t.id} className={t.status === 'removed' ? 'opacity-50 bg-neutral-100' : ''}>
-                <td className="p-2.5 font-bold">{t.rank ?? '-'}</td>
-                <td className="p-2.5 font-bold">
-                  {t.team_name}
-                  {t.is_test && (
-                    <span className="ml-1.5 border border-black px-1 text-[10px]">TEST</span>
-                  )}
+      <Panel
+        label={`TEAMS ROSTER (${filtered.length})`}
+        rightSlot={
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search name or code..."
+            className="border border-[var(--border-hairline)] bg-[var(--bg-console)] px-2.5 py-1 text-xs font-mono-tech"
+          />
+        }
+      >
+        <Table headers={['RANK', 'TEAM', 'CODE', 'PROGRESS', 'Q-TIME', 'ONLINE', 'LEAVES', 'PTS', 'ACTIONS']}>
+          {filtered.map((t) => {
+            const remS = t.question_ends_at
+              ? Math.ceil(sharedServerClock.getRemainingMs(t.question_ends_at) / 1000)
+              : null;
+            const progLabel =
+              t.progress_status === 'finished'
+                ? 'FINISHED'
+                : t.progress_status === 'timed_out'
+                ? 'TIMED OUT'
+                : t.progress_status === 'in_progress'
+                ? `Q ${t.current_index ?? 1} / 15`
+                : currentQuestionNo > 0 && !notLockedSet.has(t.team_name)
+                ? 'LOCKED'
+                : 'NOT STARTED';
+            return (
+              <tr key={t.id} className={t.status === 'removed' ? 'opacity-45' : ''}>
+                <td className="px-3 py-2.5 font-bold text-[var(--accent-amber)]">
+                  {t.rank ?? '-'}
                 </td>
-                <td className="p-2.5 font-mono font-bold tracking-widest">{t.team_code}</td>
-                <td className="p-2.5 font-bold">
-                  {t.status === 'removed' ? 'REMOVED' : t.online ? 'ONLINE' : 'OFFLINE'}
+                <td className="px-3 py-2.5 font-bold">
+                  {t.team_name}{' '}
+                  {t.is_test && <Badge tone="neutral">TEST</Badge>}
                 </td>
-                <td className="p-2.5">{t.tab_leaves}</td>
-                <td className="p-2.5 font-bold">{t.points}</td>
-                <td className="p-2.5">
+                <td className="px-3 py-2.5 font-bold tracking-widest">{t.team_code}</td>
+                <td className="px-3 py-2.5">
+                  <Badge
+                    tone={
+                      progLabel === 'FINISHED'
+                        ? 'green'
+                        : progLabel === 'NOT STARTED'
+                        ? 'neutral'
+                        : 'amber'
+                    }
+                  >
+                    {progLabel}
+                  </Badge>
+                </td>
+                <td className="px-3 py-2.5 tabular-nums text-[var(--text-muted)]">
+                  {t.progress_status === 'in_progress' && remS !== null ? `${remS}s` : '—'}
+                </td>
+                <td className="px-3 py-2.5">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        t.status === 'removed'
+                          ? 'bg-[var(--accent-red)]'
+                          : t.online
+                          ? 'bg-[var(--accent-green)]'
+                          : 'bg-[var(--text-muted)]'
+                      }`}
+                    />
+                    {t.status === 'removed' ? 'REMOVED' : t.online ? 'ONLINE' : 'OFFLINE'}
+                  </span>
+                </td>
+                <td className="px-3 py-2.5">{t.tab_leaves}</td>
+                <td className="px-3 py-2.5 font-bold tabular-nums">{t.points}</td>
+                <td className="px-3 py-2.5">
                   <div className="flex flex-wrap gap-1">
+                    {t.progress_status === 'in_progress' && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          const reason = window.prompt(
+                            `Reason for +30s extension for ${t.team_name}:`,
+                            'Device reconnect'
+                          );
+                          if (reason && reason.trim()) {
+                            void runTeamAction(() => rpc.adminExtendTeam(t.id, 30, reason.trim()));
+                          }
+                        }}
+                        className="px-2 py-1 border border-[var(--accent-amber)] text-[var(--accent-amber)] text-[10px] font-bold uppercase"
+                      >
+                        +30s
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void runTeamAction(() => rpc.adminResetDeviceLock(t.id))}
-                      className="px-2 py-1 border border-black bg-white font-bold uppercase hover:bg-neutral-100"
+                      className="px-2 py-1 border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[10px] font-bold uppercase hover:border-[var(--accent-amber)]"
                     >
                       RESET LOCK
                     </button>
@@ -166,7 +239,7 @@ export function AdminTeams({ teams, onRefresh }: AdminTeamsProps) {
                       type="button"
                       disabled={busy}
                       onClick={() => void runTeamAction(() => rpc.adminRegenerateCode(t.id))}
-                      className="px-2 py-1 border border-black bg-white font-bold uppercase hover:bg-neutral-100"
+                      className="px-2 py-1 border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[10px] font-bold uppercase hover:border-[var(--accent-amber)]"
                     >
                       NEW CODE
                     </button>
@@ -175,7 +248,7 @@ export function AdminTeams({ teams, onRefresh }: AdminTeamsProps) {
                         type="button"
                         disabled={busy}
                         onClick={() => void runTeamAction(() => rpc.adminRemoveTeam(t.id))}
-                        className="px-2 py-1 border border-black bg-black text-white font-bold uppercase"
+                        className="px-2 py-1 border border-[var(--accent-red)] text-[var(--accent-red)] text-[10px] font-bold uppercase"
                       >
                         REMOVE
                       </button>
@@ -184,7 +257,7 @@ export function AdminTeams({ teams, onRefresh }: AdminTeamsProps) {
                         type="button"
                         disabled={busy}
                         onClick={() => void runTeamAction(() => rpc.adminRestoreTeam(t.id))}
-                        className="px-2 py-1 border border-black bg-white font-bold uppercase"
+                        className="px-2 py-1 border border-[var(--accent-green)] text-[var(--accent-green)] text-[10px] font-bold uppercase"
                       >
                         RESTORE
                       </button>
@@ -192,10 +265,10 @@ export function AdminTeams({ teams, onRefresh }: AdminTeamsProps) {
                   </div>
                 </td>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+            );
+          })}
+        </Table>
+      </Panel>
     </div>
   );
 }
