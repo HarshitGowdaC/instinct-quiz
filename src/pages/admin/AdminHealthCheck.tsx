@@ -1,4 +1,5 @@
 import { Badge, Panel } from '../../components/ui';
+import type { ClientErrorRow, SchemaStatusResponse } from '../../lib/types';
 
 interface AdminHealthCheckProps {
   health: {
@@ -9,10 +10,30 @@ interface AdminHealthCheckProps {
     admin_count: number;
   };
   realtimeConnected: boolean;
+  schemaStatus?: SchemaStatusResponse;
+  clientErrors?: ClientErrorRow[];
 }
 
-export function AdminHealthCheck({ health, realtimeConnected }: AdminHealthCheckProps) {
+export function AdminHealthCheck({
+  health,
+  realtimeConnected,
+  schemaStatus,
+  clientErrors = [],
+}: AdminHealthCheckProps) {
+  const dbOk = schemaStatus ? schemaStatus.up_to_date : false;
+
   const checks = [
+    {
+      label: 'Database Schema Version (v10 + RPCs)',
+      ok: dbOk,
+      detail: schemaStatus
+        ? `v${schemaStatus.version} / v${schemaStatus.required_version}${
+            schemaStatus.missing_rpcs.length > 0
+              ? ` · Missing: ${schemaStatus.missing_rpcs.join(', ')}`
+              : ''
+          }`
+        : 'Unable to read schema_version',
+    },
     {
       label: '15 Questions Loaded',
       ok: health.questions_count === 15,
@@ -36,23 +57,45 @@ export function AdminHealthCheck({ health, realtimeConnected }: AdminHealthCheck
     {
       label: 'Realtime Connection',
       ok: realtimeConnected,
-      detail: realtimeConnected ? 'CONNECTED' : 'DISCONNECTED',
+      detail: realtimeConnected ? 'CONNECTED' : 'DISCONNECTED (polling active)',
     },
   ];
 
   return (
-    <Panel label="PRE-EVENT HEALTH CHECK">
-      <div className="divide-y divide-[var(--border-hairline)]">
-        {checks.map((c) => (
-          <div key={c.label} className="py-3 flex items-center justify-between gap-2 text-sm">
-            <div>
-              <p className="font-bold">{c.label}</p>
-              <p className="font-mono-tech text-xs text-[var(--text-muted)]">{c.detail}</p>
+    <div className="space-y-4">
+      <Panel label="PRE-EVENT HEALTH CHECK">
+        <div className="divide-y divide-[var(--border-hairline)]">
+          {checks.map((c) => (
+            <div key={c.label} className="py-3 flex items-center justify-between gap-2 text-sm">
+              <div>
+                <p className="font-bold">{c.label}</p>
+                <p className="font-mono-tech text-xs text-[var(--text-muted)]">{c.detail}</p>
+              </div>
+              <Badge tone={c.ok ? 'green' : 'red'}>{c.ok ? 'PASS' : 'FAIL'}</Badge>
             </div>
-            <Badge tone={c.ok ? 'green' : 'red'}>{c.ok ? 'PASS' : 'FAIL'}</Badge>
+          ))}
+        </div>
+      </Panel>
+
+      <Panel label={`CLIENT ERRORS (${clientErrors.length})`}>
+        {clientErrors.length === 0 ? (
+          <p className="font-mono-tech text-xs text-[var(--text-muted)]">
+            No client errors reported.
+          </p>
+        ) : (
+          <div className="divide-y divide-[var(--border-hairline)] max-h-64 overflow-y-auto font-mono-tech text-xs">
+            {clientErrors.map((err) => (
+              <div key={err.id} className="py-2 space-y-0.5">
+                <div className="flex justify-between text-[var(--text-muted)]">
+                  <span>{err.route}</span>
+                  <span>{new Date(err.at).toLocaleTimeString()}</span>
+                </div>
+                <p className="text-[var(--accent-red)] font-bold">{err.message}</p>
+              </div>
+            ))}
           </div>
-        ))}
-      </div>
-    </Panel>
+        )}
+      </Panel>
+    </div>
   );
 }

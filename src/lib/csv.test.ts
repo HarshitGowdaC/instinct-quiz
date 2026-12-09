@@ -15,8 +15,8 @@ describe('csv helpers', () => {
     const res = parseTeamsCsv(csv);
     expect(res.errors).toEqual([]);
     expect(res.rows).toEqual([
-      { team_name: 'Phoenix', members: 'A, B, C' },
-      { team_name: 'Vanguard', members: 'D E F' },
+      { team_name: 'Phoenix', members: 'A, B, C', college: '', phone: '' },
+      { team_name: 'Vanguard', members: 'D E F', college: '', phone: '' },
     ]);
   });
 

@@ -17,6 +17,7 @@ interface QuestionScreenProps {
   autoLockOnTimeout: boolean;
   serverLockedOption: OptionLetter | null;
   connected: boolean;
+  latencyMs?: number | null;
   paused?: boolean;
   teamsLocked?: number;
   activeTeamsCount?: number;
@@ -43,6 +44,7 @@ export function QuestionScreen({
   autoLockOnTimeout,
   serverLockedOption,
   connected,
+  latencyMs = null,
   paused = false,
   teamsLocked = 0,
   activeTeamsCount = 0,
@@ -171,7 +173,15 @@ export function QuestionScreen({
                 : 'bg-[var(--accent-amber)]'
             }`}
           />
-          {paused ? 'PAUSED' : connected ? 'LIVE' : 'SYNC'}
+          {paused
+            ? 'PAUSED'
+            : !connected
+            ? 'OFFLINE'
+            : latencyMs !== null && latencyMs >= 800
+            ? `SLOW (${latencyMs}ms)`
+            : latencyMs !== null
+            ? `OK (${latencyMs}ms)`
+            : 'OK'}
         </span>
       </div>
 
@@ -187,6 +197,7 @@ export function QuestionScreen({
         />
       </Panel>
 
+      <div className="select-none" onContextMenu={(e) => e.preventDefault()}>
       <Panel
         label="SCENARIO"
         rightSlot={
@@ -222,6 +233,7 @@ export function QuestionScreen({
           })}
         </div>
       </Panel>
+      </div>
 
       <div className="sticky bottom-0 z-20 pt-2 pb-1 bg-[var(--bg-console)]/95 backdrop-blur-xs">
         {isLocked ? (

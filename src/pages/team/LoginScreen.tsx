@@ -1,6 +1,6 @@
-import { useState, type ClipboardEvent, type FormEvent } from 'react';
+import { useEffect, useState, type ClipboardEvent, type FormEvent } from 'react';
 import { Button, Panel, Toast } from '../../components/ui';
-import { mapTeamError } from '../../lib/errors';
+import { formatTeamError } from '../../lib/errors';
 import { rpc } from '../../lib/rpc';
 import type { TeamSession } from '../../lib/types';
 
@@ -11,7 +11,7 @@ interface LoginScreenProps {
 export function LoginScreen({ onSuccess }: LoginScreenProps) {
   const [code, setCode] = useState('');
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; detail?: string } | null>(null);
   const [takeoverPrompt, setTakeoverPrompt] = useState<{ teamName: string } | null>(null);
 
   const normalizeInput = (val: string) =>
@@ -19,6 +19,17 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
       .toUpperCase()
       .replace(/[^A-Z0-9]/g, '')
       .slice(0, 6);
+
+  // Support QR login with #CODE in URL fragment, immediately stripping it from the address bar
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const hash = window.location.hash.replace(/^#/, '');
+    if (hash) {
+      const clean = normalizeInput(hash);
+      if (clean.length > 0) setCode(clean);
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+  }, []);
 
   const handleCodeChange = (val: string) => {
     setCode(normalizeInput(val));
@@ -28,13 +39,12 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
 
   const handlePaste = (e: ClipboardEvent<HTMLInputElement>) => {
     e.preventDefault();
-    const pasted = e.clipboardData.getData('text');
-    handleCodeChange(pasted);
+    handleCodeChange(e.clipboardData.getData('text'));
   };
 
   const submitLogin = async (takeover: boolean) => {
     if (code.length < 6) {
-      setError('Enter your 6-character team code.');
+      setError({ message: 'Enter your 6-character team code.' });
       return;
     }
     setLoading(true);
@@ -54,10 +64,10 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
       if (res.error === 'ACTIVE_ELSEWHERE') {
         setTakeoverPrompt({ teamName: res.team_name || 'Your team' });
       } else {
-        setError(mapTeamError(res.error));
+        setError(formatTeamError(res.error, false));
       }
     } catch {
-      setError(mapTeamError());
+      setError(formatTeamError(undefined, true));
     } finally {
       setLoading(false);
     }
@@ -104,7 +114,14 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
             />
           </div>
 
-          {error && <Toast tone="red" message={error} />}
+          {error && (
+            <Toast
+              tone="red"
+              message={
+                error.detail ? `${error.message} (Details: ${error.detail})` : error.message
+              }
+            />
+          )}
 
           {takeoverPrompt && (
             <div className="border border-[var(--accent-amber)] bg-[var(--accent-amber)]/10 p-4 space-y-3">
@@ -112,7 +129,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
                 TEAM: {takeoverPrompt.teamName}
               </p>
               <p className="text-sm font-medium text-[var(--text-primary)]">
-                {mapTeamError('ACTIVE_ELSEWHERE')}
+                {formatTeamError('ACTIVE_ELSEWHERE').message}
               </p>
               <div className="flex gap-2">
                 <Button
@@ -147,9 +164,12 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
           )}
         </form>
 
-        <p className="font-mono-tech text-xs text-center text-[var(--text-muted)] border-t border-[var(--border-hairline)] pt-3">
-          Lost your code? Ask a volunteer.
-        </p>
+        <div className="border-t border-[var(--border-hairline)] pt-3 space-y-1 text-center font-mono-tech text-xs text-[var(--text-muted)]">
+          <p>Lost your code? Ask a volunteer.</p>
+          <p className="text-[10px]">
+            Privacy: Only your team name and quiz responses are stored for event scoring.
+          </p>
+        </div>
       </div>
     </Panel>
   );

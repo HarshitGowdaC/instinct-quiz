@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { EmergencyShell } from '../../components/EmergencyShell';
-import { Badge, Button, Panel } from '../../components/ui';
+import { Badge, Button, Panel, Toast } from '../../components/ui';
 import { rpc } from '../../lib/rpc';
 import { isMockMode, supabase } from '../../lib/supabase';
 import { sharedServerClock } from '../../lib/time';
@@ -18,8 +18,10 @@ import { GapScreen } from './GapScreen';
 import { LobbyScreen } from './LobbyScreen';
 import { LoginScreen } from './LoginScreen';
 import { MissionCompleteScreen } from './MissionCompleteScreen';
+import { PracticeScreen } from './PracticeScreen';
 import { QuestionScreen } from './QuestionScreen';
 import { RevealScreen } from './RevealScreen';
+import { RulesScreen } from './RulesScreen';
 import { TakenOverScreen } from './TakenOverScreen';
 
 const TOKEN_KEY = 'the_instinct_team_token';
@@ -35,6 +37,8 @@ export function TeamApp() {
   const [sessionReplaced, setSessionReplaced] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const [loadError, setLoadError] = useState(false);
+  const [showRules, setShowRules] = useState(false);
+  const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [state, setState] = useState<TeamStateResponse | null>(null);
   const [questionData, setQuestionData] = useState<CurrentQuestionResponse | null>(null);
   const [leaderboard, setLeaderboard] = useState<LeaderboardResponse | null>(null);
@@ -62,8 +66,10 @@ export function TeamApp() {
 
   const fetchState = useCallback(async () => {
     if (!token) return;
+    const t0 = performance.now();
     try {
       const res = await rpc.getState(token);
+      setLatencyMs(Math.round(performance.now() - t0));
       setReconnecting(false);
       setLoadError(false);
       if (!res.ok) {
@@ -81,11 +87,14 @@ export function TeamApp() {
       }
 
       const qKey =
-        res.flow_mode === 'self_paced'
+        res.practice_active && res.phase === 'lobby'
+          ? 'practice:0'
+          : res.flow_mode === 'self_paced'
           ? `sp:${res.team_status}:${res.team_index}:${res.question_started_at ?? ''}`
           : `${res.phase}:${res.current_question_no}`;
       if (
-        ((res.flow_mode === 'self_paced' && res.team_status === 'in_progress' && res.phase === 'open') ||
+        ((res.practice_active && res.phase === 'lobby') ||
+          (res.flow_mode === 'self_paced' && res.team_status === 'in_progress' && res.phase === 'open') ||
           (res.flow_mode !== 'self_paced' && (res.phase === 'open' || res.phase === 'closed'))) &&
         lastFetchedQKey.current !== qKey
       ) {
@@ -198,9 +207,15 @@ export function TeamApp() {
     const onVis = () => {
       if (document.visibilityState === 'hidden') {
         hiddenSinceRef.current = Date.now();
-        void rpc.recordTabLeave(token).catch(() => undefined);
+        void rpc.recordTabLeave(token, 0).catch(() => undefined);
       } else {
+        const lostSec = hiddenSinceRef.current
+          ? Math.max(1, Math.round((Date.now() - hiddenSinceRef.current) / 1000))
+          : 0;
         hiddenSinceRef.current = null;
+        if (lostSec > 0) {
+          void rpc.recordTabLeave(token, lostSec).catch(() => undefined);
+        }
         void fetchState();
       }
     };
@@ -284,10 +299,17 @@ export function TeamApp() {
 
   return (
     <EmergencyShell rightBadge={rightBadge} reconnecting={reconnecting}>
+      {state?.announcement && (
+        <div className="mb-3">
+          <Toast tone="amber" message={`HOST: ${state.announcement}`} />
+        </div>
+      )}
       {sessionReplaced ? (
         <TakenOverScreen onTakeOverAgain={() => setSessionReplaced(false)} />
       ) : !token ? (
         <LoginScreen onSuccess={handleLoginSuccess} />
+      ) : showRules ? (
+        <RulesScreen onClose={() => setShowRules(false)} />
       ) : !state ? (
         loadError ? (
           <Panel label="CONNECTION ERROR">
@@ -308,12 +330,41 @@ export function TeamApp() {
             </div>
           </Panel>
         )
+      ) : state.practice_active && state.phase === 'lobby' && questionData?.question ? (
+        <PracticeScreen token={token} question={questionData.question} />
+      ) : state.in_tiebreak && state.tiebreak_question ? (
+        <Panel label="TIEBREAKER SCENARIO">
+          <div className="space-y-4">
+            <p className="font-sans-body text-[18px] font-semibold">
+              {state.tiebreak_question.body}
+            </p>
+            <div className="grid grid-cols-1 gap-2">
+              {(['A', 'B', 'C', 'D'] as const).map((opt) => {
+                const field = `option_${opt.toLowerCase()}` as keyof typeof state.tiebreak_question;
+                return (
+                  <Button
+                    key={opt}
+                    type="button"
+                    variant="secondary"
+                    onClick={() =>
+                      void rpc.submitTiebreakAnswer(token, opt).then(() => void fetchState())
+                    }
+                  >
+                    {opt}. {String(state.tiebreak_question?.[field])}
+                  </Button>
+                );
+              })}
+            </div>
+          </div>
+        </Panel>
       ) : state.flow_mode === 'self_paced' ? (
         state.phase === 'lobby' ? (
           <LobbyScreen
             teamName={state.team_name || 'TEAM'}
+            members={state.members}
             teamsJoined={state.teams_joined ?? 0}
             connected={!reconnecting}
+            onOpenRules={() => setShowRules(true)}
           />
         ) : state.phase === 'finished' ||
           state.team_status === 'finished' ||
@@ -369,6 +420,7 @@ export function TeamApp() {
             autoLockOnTimeout={Boolean(state.auto_lock_on_timeout)}
             serverLockedOption={null}
             connected={!reconnecting}
+            latencyMs={latencyMs}
             paused={Boolean(state.paused)}
             onLocked={handleLocked}
             onSessionReplaced={handleSessionReplaced}
@@ -383,8 +435,10 @@ export function TeamApp() {
       ) : state.phase === 'lobby' ? (
         <LobbyScreen
           teamName={state.team_name || 'TEAM'}
+          members={state.members}
           teamsJoined={state.teams_joined ?? 0}
           connected={!reconnecting}
+          onOpenRules={() => setShowRules(true)}
         />
       ) : state.phase === 'open' ? (
         <QuestionScreen

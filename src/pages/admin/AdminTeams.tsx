@@ -6,6 +6,7 @@ import { sharedServerClock } from '../../lib/time';
 import type { AdminTeamRow } from '../../lib/types';
 
 interface AdminTeamsProps {
+  role?: 'admin' | 'volunteer';
   teams: AdminTeamRow[];
   notLockedTeams: string[];
   currentQuestionNo: number;
@@ -13,22 +14,28 @@ interface AdminTeamsProps {
 }
 
 export function AdminTeams({
+  role = 'admin',
   teams,
   notLockedTeams,
   currentQuestionNo,
   onRefresh,
 }: AdminTeamsProps) {
+  const isAdmin = role === 'admin';
   const [name, setName] = useState('');
   const [members, setMembers] = useState('');
   const [search, setSearch] = useState('');
+  const [csvPreview, setCsvPreview] = useState<Array<{ team_name: string; members: string; college?: string; phone?: string }> | null>(null);
   const [msg, setMsg] = useState<{ tone: 'green' | 'red'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const notLockedSet = new Set(notLockedTeams);
+  const activeTeams = teams.filter((t) => t.status === 'active');
+  const checkedInCount = activeTeams.filter((t) => t.checked_in).length;
   const filtered = teams.filter(
     (t) =>
       t.team_name.toLowerCase().includes(search.toLowerCase()) ||
-      t.team_code.toLowerCase().includes(search.toLowerCase())
+      t.team_code.toLowerCase().includes(search.toLowerCase()) ||
+      (t.members ?? '').toLowerCase().includes(search.toLowerCase())
   );
 
   const handleCreate = async (e: FormEvent) => {
@@ -51,7 +58,7 @@ export function AdminTeams({
     }
   };
 
-  const handleCsvUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+  const handleCsvSelect = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setMsg(null);
@@ -60,21 +67,35 @@ export function AdminTeams({
       const parsed = parseTeamsCsv(text);
       if (parsed.errors.length > 0) {
         setMsg({ tone: 'red', text: `CSV errors: ${parsed.errors.slice(0, 3).join('; ')}` });
+        setCsvPreview(null);
         return;
       }
-      setBusy(true);
-      const res = await rpc.adminImportTeams(parsed.rows);
+      setCsvPreview(parsed.rows);
+    } catch (err) {
+      setMsg({ tone: 'red', text: err instanceof Error ? err.message : 'Failed to parse CSV' });
+      setCsvPreview(null);
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleCsvConfirmImport = async () => {
+    if (!csvPreview || csvPreview.length === 0) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await rpc.adminImportTeams(csvPreview);
       if (res.ok) {
         setMsg({ tone: 'green', text: `Imported ${res.created} teams.` });
+        setCsvPreview(null);
         await onRefresh();
       } else {
         setMsg({ tone: 'red', text: `Import failed: ${res.error}` });
       }
     } catch (err) {
-      setMsg({ tone: 'red', text: err instanceof Error ? err.message : 'Failed to parse CSV' });
+      setMsg({ tone: 'red', text: err instanceof Error ? err.message : 'Failed to import CSV' });
     } finally {
       setBusy(false);
-      e.target.value = '';
     }
   };
 
@@ -97,60 +118,90 @@ export function AdminTeams({
     <div className="space-y-4">
       {msg && <Toast tone={msg.tone} message={msg.text} />}
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <Panel label="ADD SINGLE TEAM">
-          <form onSubmit={handleCreate} className="space-y-3">
-            <input
-              type="text"
-              required
-              maxLength={80}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Team Name"
-              className="w-full border border-[var(--border-hairline)] bg-[var(--bg-console)] px-3 py-2.5 text-sm"
-            />
-            <input
-              type="text"
-              value={members}
-              onChange={(e) => setMembers(e.target.value)}
-              placeholder="Members (optional)"
-              className="w-full border border-[var(--border-hairline)] bg-[var(--bg-console)] px-3 py-2.5 text-sm"
-            />
-            <Button type="submit" fullWidth disabled={busy}>
-              CREATE TEAM
-            </Button>
-          </form>
-        </Panel>
+      {isAdmin && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <Panel label="ADD SINGLE TEAM">
+            <form onSubmit={handleCreate} className="space-y-3">
+              <input
+                type="text"
+                required
+                maxLength={80}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Team Name"
+                className="w-full border border-[var(--border-hairline)] bg-[var(--bg-console)] px-3 py-2.5 text-sm"
+              />
+              <input
+                type="text"
+                value={members}
+                onChange={(e) => setMembers(e.target.value)}
+                placeholder="Members (optional)"
+                className="w-full border border-[var(--border-hairline)] bg-[var(--bg-console)] px-3 py-2.5 text-sm"
+              />
+              <Button type="submit" fullWidth disabled={busy}>
+                CREATE TEAM
+              </Button>
+            </form>
+          </Panel>
 
-        <Panel label="IMPORT TEAMS CSV">
-          <div className="space-y-3">
-            <p className="font-mono-tech text-xs text-[var(--text-muted)]">
-              Header: <code>team_name,members</code> (max 1 MB).
-            </p>
-            <input
-              type="file"
-              accept=".csv,text/csv"
-              disabled={busy}
-              onChange={(e) => void handleCsvUpload(e)}
-              className="block w-full text-xs font-mono-tech file:mr-3 file:py-2.5 file:px-3 file:border file:border-[var(--accent-amber)] file:bg-[var(--accent-amber)] file:text-[var(--bg-console)] file:font-bold file:uppercase"
-            />
-          </div>
-        </Panel>
-      </div>
+          <Panel label="IMPORT TEAMS CSV">
+            <div className="space-y-3">
+              <p className="font-mono-tech text-xs text-[var(--text-muted)]">
+                Header: <code>team_name,member1,member2,member3,college,phone</code> or <code>team_name,members</code> (max 1 MB).
+              </p>
+              <input
+                type="file"
+                accept=".csv,text/csv"
+                disabled={busy}
+                onChange={(e) => void handleCsvSelect(e)}
+                className="block w-full text-xs font-mono-tech file:mr-3 file:py-2.5 file:px-3 file:border file:border-[var(--accent-amber)] file:bg-[var(--accent-amber)] file:text-[var(--bg-console)] file:font-bold file:uppercase"
+              />
+              {csvPreview && (
+                <div className="border border-[var(--border-hairline)] bg-[var(--bg-console)] p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono-tech text-xs font-bold text-[var(--accent-amber)]">
+                      PREVIEW: {csvPreview.length} TEAMS READY
+                    </span>
+                    <div className="flex gap-2">
+                      <Button className="!px-2.5 !py-1.5 !text-xs" variant="primary" disabled={busy} onClick={() => void handleCsvConfirmImport()}>
+                        CONFIRM IMPORT
+                      </Button>
+                      <Button className="!px-2.5 !py-1.5 !text-xs" variant="secondary" disabled={busy} onClick={() => setCsvPreview(null)}>
+                        CANCEL
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="max-h-36 overflow-y-auto text-xs font-mono-tech space-y-1">
+                    {csvPreview.slice(0, 15).map((r, i) => (
+                      <div key={i} className="flex justify-between border-b border-[var(--border-hairline)] py-0.5">
+                        <span className="font-bold text-[var(--text-primary)]">{r.team_name}</span>
+                        <span className="text-[var(--text-muted)] truncate max-w-[220px]">{r.members || '—'}</span>
+                      </div>
+                    ))}
+                    {csvPreview.length > 15 && (
+                      <p className="text-[var(--text-muted)]">...and {csvPreview.length - 15} more</p>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </Panel>
+        </div>
+      )}
 
       <Panel
-        label={`TEAMS ROSTER (${filtered.length})`}
+        label={`TEAMS ROSTER (${filtered.length}) // CHECKED IN ${checkedInCount} / ${activeTeams.length}`}
         rightSlot={
           <input
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search name or code..."
+            placeholder="Search name, code, members..."
             className="border border-[var(--border-hairline)] bg-[var(--bg-console)] px-2.5 py-1 text-xs font-mono-tech"
           />
         }
       >
-        <Table headers={['RANK', 'TEAM', 'CODE', 'PROGRESS', 'Q-TIME', 'ONLINE', 'LEAVES', 'PTS', 'ACTIONS']}>
+        <Table headers={['RANK', 'TEAM', 'CODE', 'CHECK-IN', 'PROGRESS', 'Q-TIME', 'ONLINE', 'FOCUS', 'PTS', 'ACTIONS']}>
           {filtered.map((t) => {
             const remS = t.question_ends_at
               ? Math.ceil(sharedServerClock.getRemainingMs(t.question_ends_at) / 1000)
@@ -170,11 +221,33 @@ export function AdminTeams({
                 <td className="px-3 py-2.5 font-bold text-[var(--accent-amber)]">
                   {t.rank ?? '-'}
                 </td>
-                <td className="px-3 py-2.5 font-bold">
-                  {t.team_name}{' '}
-                  {t.is_test && <Badge tone="neutral">TEST</Badge>}
+                <td className="px-3 py-2.5">
+                  <div className="font-bold">
+                    {t.team_name}{' '}
+                    {t.is_test && <Badge tone="neutral">TEST</Badge>}
+                    {t.stuck && <Badge tone="red">STUCK</Badge>}
+                  </div>
+                  {t.members && (
+                    <div className="text-[11px] text-[var(--text-muted)] font-mono-tech">
+                      {t.members}
+                    </div>
+                  )}
                 </td>
                 <td className="px-3 py-2.5 font-bold tracking-widest">{t.team_code}</td>
+                <td className="px-3 py-2.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void runTeamAction(() => rpc.staffCheckInTeam(t.id, !t.checked_in))}
+                    className={`px-2 py-1 border text-[10px] font-bold uppercase ${
+                      t.checked_in
+                        ? 'border-[var(--accent-green)] bg-[var(--accent-green)]/15 text-[var(--accent-green)]'
+                        : 'border-[var(--border-hairline)] text-[var(--text-muted)] hover:border-[var(--accent-amber)]'
+                    }`}
+                  >
+                    {t.checked_in ? 'CHECKED IN' : 'CHECK IN'}
+                  </button>
+                </td>
                 <td className="px-3 py-2.5">
                   <Badge
                     tone={
@@ -205,11 +278,15 @@ export function AdminTeams({
                     {t.status === 'removed' ? 'REMOVED' : t.online ? 'ONLINE' : 'OFFLINE'}
                   </span>
                 </td>
-                <td className="px-3 py-2.5">{t.tab_leaves}</td>
+                <td className="px-3 py-2.5 font-mono-tech text-xs">
+                  {t.tab_leaves > 0
+                    ? `left page ${t.tab_leaves}x (${t.focus_loss_seconds ?? 0}s)`
+                    : '0'}
+                </td>
                 <td className="px-3 py-2.5 font-bold tabular-nums">{t.points}</td>
                 <td className="px-3 py-2.5">
                   <div className="flex flex-wrap gap-1">
-                    {t.progress_status === 'in_progress' && (
+                    {isAdmin && t.progress_status === 'in_progress' && (
                       <button
                         type="button"
                         disabled={busy}
@@ -230,38 +307,41 @@ export function AdminTeams({
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => void runTeamAction(() => rpc.adminResetDeviceLock(t.id))}
+                      onClick={() => void runTeamAction(() => rpc.staffReleaseSession(t.id))}
                       className="px-2 py-1 border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[10px] font-bold uppercase hover:border-[var(--accent-amber)]"
                     >
-                      RESET LOCK
+                      RELEASE SESSION
                     </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void runTeamAction(() => rpc.adminRegenerateCode(t.id))}
-                      className="px-2 py-1 border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[10px] font-bold uppercase hover:border-[var(--accent-amber)]"
-                    >
-                      NEW CODE
-                    </button>
-                    {t.status === 'active' ? (
+                    {isAdmin && (
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() => void runTeamAction(() => rpc.adminRemoveTeam(t.id))}
-                        className="px-2 py-1 border border-[var(--accent-red)] text-[var(--accent-red)] text-[10px] font-bold uppercase"
+                        onClick={() => void runTeamAction(() => rpc.adminRegenerateCode(t.id))}
+                        className="px-2 py-1 border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[10px] font-bold uppercase hover:border-[var(--accent-amber)]"
                       >
-                        REMOVE
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void runTeamAction(() => rpc.adminRestoreTeam(t.id))}
-                        className="px-2 py-1 border border-[var(--accent-green)] text-[var(--accent-green)] text-[10px] font-bold uppercase"
-                      >
-                        RESTORE
+                        NEW CODE
                       </button>
                     )}
+                    {isAdmin &&
+                      (t.status === 'active' ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void runTeamAction(() => rpc.adminRemoveTeam(t.id))}
+                          className="px-2 py-1 border border-[var(--accent-red)] text-[var(--accent-red)] text-[10px] font-bold uppercase"
+                        >
+                          REMOVE
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void runTeamAction(() => rpc.adminRestoreTeam(t.id))}
+                          className="px-2 py-1 border border-[var(--accent-green)] text-[var(--accent-green)] text-[10px] font-bold uppercase"
+                        >
+                          RESTORE
+                        </button>
+                      ))}
                   </div>
                 </td>
               </tr>

@@ -62,6 +62,14 @@ export function App() {
             }
           />
           <Route
+            path="/admin/staff"
+            element={
+              <ErrorBoundary>
+                <AdminApp initialTab="staff" />
+              </ErrorBoundary>
+            }
+          />
+          <Route
             path="/screen"
             element={
               <ErrorBoundary>

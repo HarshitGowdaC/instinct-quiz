@@ -47,7 +47,11 @@ Designed for 40–80 teams (150+ simultaneous connections) on mobile devices ove
 1. Open your Supabase project → **SQL Editor**.
 2. Run `supabase/migrations/0001_schema_and_functions.sql` (creates tables, constraints, indexes, RLS policies, revokes, Realtime publication for `config`, and all RPC functions).
 3. Run `supabase/migrations/0002_seed_questions.sql` (seeds all 15 crisis questions and answer keys).
-4. Optionally run `supabase/tests/security_and_scoring.sql` in the SQL Editor (wrapped in `BEGIN ... ROLLBACK`) to verify RLS revokes, duplicate-answer idempotency, late-submission rejection, tie-breaking, and elimination counts.
+4. Run `supabase/migrations/0003_public_option_counts.sql` (adds `option_counts` to `get_public_state()` when a question is closed, powering the projector's response distribution chart).
+5. Run `supabase/migrations/0004_auto_advance.sql` (adds automatic question flow: `advance_event()`, 20s active-team early close, `admin_start_round()`, `admin_set_pause()`, `admin_update_flow_settings()`, `admin_skip_to_next()`, and optional `pg_cron` backup schedule if `pg_cron` is enabled).
+6. Run `supabase/migrations/0005_reset_complete.sql` and `supabase/migrations/0006_safeupdate_where_clauses.sql` (fixes Supabase `pg-safeupdate` by adding explicit `WHERE` clauses to every `DELETE` and `UPDATE` in `admin_reset_event()` and `admin_import_questions()`, clears `answers` + `event_log` + `login_attempts` + team results, and resets all flow state cleanly to `lobby`).
+7. Run `supabase/migrations/0007_self_paced_and_speed_scoring.sql` (adds dynamic SQL speed-based scoring `500–1000 pts`, `self_paced` flow mode, `team_progress`, `team_begin_mission()`, `team_advance()`, `get_round_review()`, per-team shuffled question order, Mission Board projector, and `admin_void_question()`).
+8. Optionally run `supabase/tests/security_and_scoring.sql` in the SQL Editor (wrapped in `BEGIN ... ROLLBACK`) to verify RLS revokes, duplicate-answer idempotency, late-submission rejection, tie-breaking, elimination counts, auto-advance, and self-paced + speed scoring.
 
 ---
 
@@ -91,6 +95,35 @@ Editing is automatically blocked once Question 1 has been opened.
 - **Session activity window:** Both `teams_joined` count and the takeover prompt use `last_seen_at > now() - interval '45 seconds'`, matching the 10-second heartbeat and 45-second dead-device threshold.
 - **Leaderboard cache:** `get_cached_leaderboard` caches the computed JSONB leaderboard for 1 second in `leaderboard_cache` and force-refreshes on `admin_open_question`, `admin_end_question`, `admin_finish`, and team removals/overrides.
 - **CSP in `index.html`:** Allows `'self'` scripts and `https://*.supabase.co` / `wss://*.supabase.co` connections; `style-src 'unsafe-inline'` is retained for Vite/Tailwind runtime styles.
+
+---
+
+## How to Run Verification
+
+1. Paste 5–80 test team codes (one per line) into `scripts/codes.txt` (this file is gitignored).
+2. Run:
+   ```bash
+   node scripts/verify-live.mjs
+   ```
+3. When prompted by the script, open a question in `/admin`, wait for the concurrent load burst to finish, then click `END NOW` in `/admin` to verify closed-question scoring and ranking.
+
+---
+
+## Deploy to Vercel
+
+1. Push this repository to GitHub/GitLab/Bitbucket (confirm `.env` and `scripts/codes.txt` are NOT tracked).
+2. Import the project in **Vercel** (Framework Preset: **Vite**, Build Command: `npm run build`, Output Directory: `dist`).
+3. Set these **exact** Environment Variables in Vercel Project Settings (Production & Preview):
+   - `VITE_SUPABASE_URL` = your Supabase project URL
+   - `VITE_SUPABASE_ANON_KEY` = your Supabase anon/public key
+4. `vercel.json` automatically configures SPA rewrites (`/admin`, `/screen` work on refresh), immutable caching on `/assets/*`, and strict security headers (`Content-Security-Policy`, `X-Content-Type-Options`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`).
+
+### Deploy Checklist
+- [ ] Migrations `0001`, `0002`, and `0003` applied to Supabase.
+- [ ] Admin user UUID inserted into `public.admin_users`.
+- [ ] `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` set in Vercel (no service-role key).
+- [ ] Verified `/`, `/admin`, and `/screen` load and refresh cleanly on the deployed Vercel URL.
+- [ ] Verified `/?mock=1` is ignored on the deployed production URL.
 
 ---
 

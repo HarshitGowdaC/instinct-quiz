@@ -1,12 +1,20 @@
-import { Badge, Panel, Stat } from '../../components/ui';
+import { Badge, Button, Panel, Stat } from '../../components/ui';
 
 interface LobbyScreenProps {
   teamName: string;
+  members?: string | null;
   teamsJoined: number;
   connected: boolean;
+  onOpenRules: () => void;
 }
 
-export function LobbyScreen({ teamName, teamsJoined, connected }: LobbyScreenProps) {
+export function LobbyScreen({
+  teamName,
+  members,
+  teamsJoined,
+  connected,
+  onOpenRules,
+}: LobbyScreenProps) {
   return (
     <Panel
       label="STANDBY // PRE-DEPLOYMENT"
@@ -35,6 +43,11 @@ export function LobbyScreen({ teamName, teamsJoined, connected }: LobbyScreenPro
             <h1 className="font-display text-3xl sm:text-4xl uppercase truncate text-[var(--text-primary)]">
               {teamName}
             </h1>
+            {members && (
+              <p className="font-mono-tech text-xs text-[var(--text-muted)] truncate mt-0.5">
+                {members}
+              </p>
+            )}
           </div>
         </div>
 
@@ -47,12 +60,11 @@ export function LobbyScreen({ teamName, teamsJoined, connected }: LobbyScreenPro
           </p>
         </div>
 
-        <div className="border-t border-[var(--border-hairline)] pt-4 flex items-center justify-between">
+        <div className="border-t border-[var(--border-hairline)] pt-4 flex items-center justify-between gap-3">
           <Stat label="UNITS ONLINE" value={teamsJoined} accent="amber" />
-          <div className="text-right font-mono-tech text-xs text-[var(--text-muted)]">
-            <p>15 SCENARIOS</p>
-            <p>ONE LOCK PER UNIT</p>
-          </div>
+          <Button type="button" variant="secondary" onClick={onOpenRules}>
+            VIEW RULES
+          </Button>
         </div>
       </div>
     </Panel>

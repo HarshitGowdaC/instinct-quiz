@@ -10,7 +10,9 @@ import type {
   OptionLetter,
   PublicStateResponse,
   RoundReviewItem,
+  SchemaStatusResponse,
   ScoringMode,
+  StaffUserRow,
   SubmitAnswerResponse,
   TeamStateResponse,
 } from './types';
@@ -116,11 +118,65 @@ export const rpc = {
     }>('team_heartbeat', { p_token: token });
   },
 
-  async recordTabLeave(token: string) {
+  async recordTabLeave(token: string, seconds = 0) {
     if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).record_tab_leave(token);
     return callRpc<{ ok: boolean; error?: string; server_now: string }>('record_tab_leave', {
       p_token: token,
+      p_seconds: seconds,
     });
+  },
+
+  async getSchemaStatus(): Promise<SchemaStatusResponse> {
+    if (import.meta.env.DEV && isMockMode) {
+      return {
+        ok: true,
+        version: 10,
+        required_version: 10,
+        up_to_date: true,
+        missing_rpcs: [],
+        server_now: new Date().toISOString(),
+      };
+    }
+    return callRpc<SchemaStatusResponse>('get_schema_status');
+  },
+
+  async reportClientError(route: string, message: string, detail?: string) {
+    if (import.meta.env.DEV && isMockMode) return { ok: true };
+    return callRpc<{ ok: boolean }>('report_client_error', {
+      p_route: route,
+      p_message: message,
+      p_detail: detail ?? null,
+    });
+  },
+
+  async submitPracticeAnswer(token: string, option: OptionLetter) {
+    if (import.meta.env.DEV && isMockMode) {
+      return {
+        ok: true,
+        is_correct: option === 'B',
+        correct_option: 'B' as OptionLetter,
+        explanation: 'Moving immediately to the highest floor keeps you above rising floodwater.',
+        server_now: new Date().toISOString(),
+      };
+    }
+    return callRpc<{
+      ok: boolean;
+      error?: string;
+      is_correct?: boolean;
+      correct_option?: OptionLetter;
+      explanation?: string;
+      server_now: string;
+    }>('submit_practice_answer', { p_token: token, p_option: option });
+  },
+
+  async submitTiebreakAnswer(token: string, option: OptionLetter) {
+    if (import.meta.env.DEV && isMockMode) {
+      return { ok: true, status: 'LOCKED', server_now: new Date().toISOString() };
+    }
+    return callRpc<{ ok: boolean; error?: string; status?: string; server_now: string }>(
+      'submit_tiebreak_answer',
+      { p_token: token, p_option: option }
+    );
   },
 
   async getState(token: string): Promise<TeamStateResponse> {
@@ -299,13 +355,138 @@ export const rpc = {
     );
   },
 
-  async adminVoidQuestion(questionNo: number, isVoid: boolean) {
+  async adminVoidQuestion(
+    questionNo: number,
+    mode: 'none' | 'exclude' | 'award_all' | boolean,
+    reason = 'Host adjustment'
+  ) {
+    const modeStr = typeof mode === 'boolean' ? (mode ? 'exclude' : 'none') : mode;
     if (import.meta.env.DEV && isMockMode) {
-      return (await getMockRpc()).admin_void_question(questionNo, isVoid);
+      return (await getMockRpc()).admin_void_question(questionNo, modeStr === 'exclude');
     }
     return callRpc<{ ok: boolean; error?: string; server_now?: string }>('admin_void_question', {
       p_question_no: questionNo,
-      p_is_void: isVoid,
+      p_mode: modeStr,
+      p_reason: reason,
+    });
+  },
+
+  async staffCheckStatus() {
+    if (import.meta.env.DEV && isMockMode) {
+      const isSigned = (await getMockRpc()).admin_is_signed_in();
+      return { ok: true, role: isSigned ? 'admin' : null, is_admin: isSigned, is_staff: isSigned };
+    }
+    return callRpc<{ ok: boolean; role: 'admin' | 'volunteer' | null; is_admin: boolean; is_staff: boolean }>(
+      'staff_check_status'
+    );
+  },
+
+  async staffGetDashboard() {
+    if (import.meta.env.DEV && isMockMode) {
+      return (await getMockRpc()).admin_get_dashboard();
+    }
+    return callRpc<AdminDashboardResponse>('staff_get_dashboard');
+  },
+
+  async staffCheckInTeam(teamId: string, checkedIn: boolean) {
+    if (import.meta.env.DEV && isMockMode) return { ok: true };
+    return callRpc<{ ok: boolean; error?: string }>('staff_check_in_team', {
+      p_team_id: teamId,
+      p_checked_in: checkedIn,
+    });
+  },
+
+  async staffReleaseSession(teamId: string) {
+    if (import.meta.env.DEV && isMockMode) {
+      return (await getMockRpc()).admin_reset_device_lock(teamId);
+    }
+    return callRpc<{ ok: boolean; error?: string }>('staff_release_session', {
+      p_team_id: teamId,
+    });
+  },
+
+  async adminUpsertStaff(userId: string, email: string, role: 'admin' | 'volunteer', active = true) {
+    if (import.meta.env.DEV && isMockMode) return { ok: true };
+    return callRpc<{ ok: boolean; error?: string }>('admin_upsert_staff', {
+      p_user_id: userId,
+      p_email: email,
+      p_role: role,
+      p_active: active,
+    });
+  },
+
+  async adminListStaff() {
+    if (import.meta.env.DEV && isMockMode) {
+      return { ok: true, rows: [] as StaffUserRow[] };
+    }
+    return callRpc<{ ok: boolean; error?: string; rows?: StaffUserRow[] }>('admin_list_staff');
+  },
+
+  async adminPostAnnouncement(message: string) {
+    if (import.meta.env.DEV && isMockMode) return { ok: true };
+    return callRpc<{ ok: boolean; error?: string }>('admin_post_announcement', {
+      p_message: message,
+    });
+  },
+
+  async adminClearAnnouncement() {
+    if (import.meta.env.DEV && isMockMode) return { ok: true };
+    return callRpc<{ ok: boolean; error?: string }>('admin_clear_announcement');
+  },
+
+  async adminAddAcceptedAnswer(questionNo: number, option: OptionLetter, reason: string) {
+    if (import.meta.env.DEV && isMockMode) return { ok: true };
+    return callRpc<{ ok: boolean; error?: string }>('admin_add_accepted_answer', {
+      p_question_no: questionNo,
+      p_option: option,
+      p_reason: reason,
+    });
+  },
+
+  async adminAdjustScore(teamId: string, delta: number, reason: string) {
+    if (import.meta.env.DEV && isMockMode) return { ok: true };
+    return callRpc<{ ok: boolean; error?: string }>('admin_adjust_score', {
+      p_team_id: teamId,
+      p_delta: delta,
+      p_reason: reason,
+    });
+  },
+
+  async adminSetPractice(active: boolean) {
+    if (import.meta.env.DEV && isMockMode) return { ok: true };
+    return callRpc<{ ok: boolean; error?: string }>('admin_set_practice', { p_active: active });
+  },
+
+  async adminCreateSnapshot(label: string) {
+    if (import.meta.env.DEV && isMockMode) return { ok: true };
+    return callRpc<{ ok: boolean; error?: string }>('admin_create_snapshot', { p_label: label });
+  },
+
+  async adminPurgeEventData(confirm: string) {
+    if (import.meta.env.DEV && isMockMode) return { ok: true };
+    return callRpc<{ ok: boolean; error?: string }>('admin_purge_event_data', {
+      p_confirm: confirm,
+    });
+  },
+
+  async adminStartTiebreak(opts: {
+    team_ids: string[];
+    body: string;
+    option_a: string;
+    option_b: string;
+    option_c: string;
+    option_d: string;
+    correct_option: OptionLetter;
+  }) {
+    if (import.meta.env.DEV && isMockMode) return { ok: true };
+    return callRpc<{ ok: boolean; error?: string }>('admin_start_tiebreak', {
+      p_team_ids: opts.team_ids,
+      p_body: opts.body,
+      p_option_a: opts.option_a,
+      p_option_b: opts.option_b,
+      p_option_c: opts.option_c,
+      p_option_d: opts.option_d,
+      p_correct_option: opts.correct_option,
     });
   },
 

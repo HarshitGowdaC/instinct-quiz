@@ -68,6 +68,8 @@ export function parseCsv(text: string): string[][] {
 export interface ParsedTeamRow {
   team_name: string;
   members: string;
+  college?: string;
+  phone?: string;
 }
 
 export function parseTeamsCsv(text: string): { rows: ParsedTeamRow[]; errors: string[] } {
@@ -79,6 +81,11 @@ export function parseTeamsCsv(text: string): { rows: ParsedTeamRow[]; errors: st
   const header = matrix[0].map((h) => h.trim().toLowerCase());
   const nameIdx = header.indexOf('team_name');
   const membersIdx = header.indexOf('members');
+  const m1Idx = header.indexOf('member1');
+  const m2Idx = header.indexOf('member2');
+  const m3Idx = header.indexOf('member3');
+  const collegeIdx = header.indexOf('college');
+  const phoneIdx = header.indexOf('phone');
 
   if (nameIdx === -1) {
     return { rows: [], errors: ['Missing required column: team_name'] };
@@ -86,11 +93,21 @@ export function parseTeamsCsv(text: string): { rows: ParsedTeamRow[]; errors: st
 
   const rows: ParsedTeamRow[] = [];
   const errors: string[] = [];
+  const seenNames = new Set<string>();
 
   for (let i = 1; i < matrix.length; i++) {
     const r = matrix[i];
     const team_name = (r[nameIdx] ?? '').trim();
-    const members = membersIdx >= 0 ? (r[membersIdx] ?? '').trim() : '';
+    const combinedMembers =
+      membersIdx >= 0
+        ? (r[membersIdx] ?? '').trim()
+        : [m1Idx, m2Idx, m3Idx]
+            .map((idx) => (idx >= 0 ? (r[idx] ?? '').trim() : ''))
+            .filter(Boolean)
+            .join(', ');
+    const college = collegeIdx >= 0 ? (r[collegeIdx] ?? '').trim().slice(0, 100) : '';
+    const phone = phoneIdx >= 0 ? (r[phoneIdx] ?? '').trim().slice(0, 20) : '';
+
     if (!team_name) {
       errors.push(`Row ${i + 1}: blank team_name`);
       continue;
@@ -99,7 +116,13 @@ export function parseTeamsCsv(text: string): { rows: ParsedTeamRow[]; errors: st
       errors.push(`Row ${i + 1}: team_name exceeds 80 characters`);
       continue;
     }
-    rows.push({ team_name, members });
+    const lower = team_name.toLowerCase();
+    if (seenNames.has(lower)) {
+      errors.push(`Row ${i + 1}: duplicate team_name "${team_name}"`);
+      continue;
+    }
+    seenNames.add(lower);
+    rows.push({ team_name, members: combinedMembers, college, phone });
   }
 
   return { rows, errors };

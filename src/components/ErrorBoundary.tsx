@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { rpc } from '../lib/rpc';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -16,8 +17,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
-    // Log error name/message only; never log tokens or secrets
     console.error('Route render error:', error.message, info.componentStack);
+    const route = typeof window !== 'undefined' ? window.location.pathname : '/';
+    void rpc.reportClientError(route, error.message, info.componentStack?.slice(0, 400)).catch(() => undefined);
   }
 
   render() {

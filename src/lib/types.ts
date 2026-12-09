@@ -14,7 +14,41 @@ export interface LeaderboardEntry {
   total_ms: number;
   is_test?: boolean;
   eliminated?: boolean | null;
+  is_adjusted?: boolean;
   is_tied?: boolean;
+}
+
+export interface SchemaStatusResponse {
+  ok: boolean;
+  version: number;
+  required_version: number;
+  up_to_date: boolean;
+  missing_rpcs: string[];
+  server_now: string;
+}
+
+export interface StaffUserRow {
+  user_id: string;
+  email: string | null;
+  role: 'admin' | 'volunteer';
+  active: boolean;
+  created_at: string;
+}
+
+export interface ClientErrorRow {
+  id: number;
+  at: string;
+  route: string;
+  message: string;
+  detail: string | null;
+}
+
+export interface EventLogRow {
+  id: number;
+  at: string;
+  actor: string;
+  action: string;
+  detail: Record<string, unknown>;
 }
 
 export interface TeamSession {
@@ -35,6 +69,8 @@ export interface TeamStateResponse {
   current_question_no?: number;
   question_ends_at?: string | null;
   question_started_at?: string | null;
+  practice_active?: boolean;
+  tiebreak_active?: boolean;
   round_started_at?: string | null;
   round_ends_at?: string | null;
   round_window_minutes?: number;
@@ -64,7 +100,11 @@ export interface TeamStateResponse {
   show_leaderboard_during_round?: boolean;
   auto_lock_on_timeout?: boolean;
   results_open?: boolean;
+  in_tiebreak?: boolean;
+  tiebreak_question?: QuestionPayload | null;
+  announcement?: string | null;
   final_revealed?: boolean;
+  members?: string | null;
   final_result?: {
     final_rank: number | null;
     eliminated: boolean;
@@ -157,6 +197,8 @@ export interface PublicStateResponse {
   flow_phase?: FlowPhase;
   current_question_no: number;
   question_ends_at: string | null;
+  practice_active?: boolean;
+  tiebreak_active?: boolean;
   round_started_at?: string | null;
   round_ends_at?: string | null;
   round_window_minutes?: number;
@@ -171,6 +213,7 @@ export interface PublicStateResponse {
   paused_remaining_ms?: number | null;
   show_leaderboard_during_round?: boolean;
   results_open?: boolean;
+  announcement?: string | null;
   final_revealed: boolean;
   eliminate_count: number;
   teams_joined: number;
@@ -189,18 +232,24 @@ export interface AdminTeamRow {
   team_code: string;
   team_name: string;
   members: string | null;
+  college?: string | null;
+  phone?: string | null;
+  checked_in?: boolean;
   status: 'active' | 'removed';
   is_test: boolean;
   online: boolean;
+  stuck?: boolean;
   has_session: boolean;
   last_seen_at: string | null;
   tab_leaves: number;
+  focus_loss_seconds?: number;
   final_rank: number | null;
   eliminated: boolean | null;
   progress_status?: TeamProgressStatus;
   current_index?: number;
   question_ends_at?: string | null;
   points: number;
+  is_adjusted?: boolean;
   rank: number | null;
 }
 
@@ -215,6 +264,8 @@ export interface AdminConfig {
   transition_ms?: number;
   show_leaderboard_during_round?: boolean;
   results_open?: boolean;
+  practice_active?: boolean;
+  tiebreak_active?: boolean;
   round_started_at?: string | null;
   round_ends_at?: string | null;
   paused_at?: string | null;
@@ -246,13 +297,18 @@ export interface AdminQuestionDetail extends QuestionPayload {
 
 export interface AdminDashboardResponse {
   ok: boolean;
+  role?: 'admin' | 'volunteer';
   error?: string;
   server_now: string;
   phase: GamePhase;
   config: AdminConfig;
+  announcement?: string | null;
   current_question: AdminQuestionDetail | null;
   not_locked_teams: string[];
   teams: AdminTeamRow[];
+  recent_log?: EventLogRow[];
+  client_errors?: ClientErrorRow[];
+  schema_status?: SchemaStatusResponse;
   boundary_tie: {
     advancing_team: LeaderboardEntry;
     eliminated_team: LeaderboardEntry;

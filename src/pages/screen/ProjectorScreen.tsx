@@ -143,6 +143,12 @@ export default function ProjectorScreen() {
       </header>
       <div aria-hidden="true" className="w-full h-2 hazard-stripe opacity-85 shrink-0" />
 
+      {data?.announcement && (
+        <div className="bg-[var(--accent-amber)] text-[var(--bg-console)] px-8 py-3 font-mono-tech text-2xl font-bold uppercase text-center tracking-wider">
+          HOST ANNOUNCEMENT: {data.announcement}
+        </div>
+      )}
+
       <main className="flex-1 max-w-[1720px] w-full mx-auto px-8 py-6 flex flex-col justify-center overflow-hidden">
         {!data ? (
           <div className="text-center font-display text-5xl uppercase text-[var(--text-muted)]">
