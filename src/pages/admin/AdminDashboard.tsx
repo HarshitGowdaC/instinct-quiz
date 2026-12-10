@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { Badge, Button, ConfirmDialog, Panel, Stat, Table, Toast } from '../../components/ui';
 import { buildCsv, downloadCsv } from '../../lib/csv';
 import { rpc } from '../../lib/rpc';
-import type { AdminDashboardResponse } from '../../lib/types';
+import type { AdminDashboardResponse, OptionLetter } from '../../lib/types';
+import { AdminIntegrityPanel } from './AdminIntegrityPanel';
 
 interface AdminDashboardProps {
   data: AdminDashboardResponse;
@@ -23,6 +24,13 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
   const [windowMinInput, setWindowMinInput] = useState<number>(
     data.config.round_window_minutes ?? 20
   );
+  const [showTiebreakForm, setShowTiebreakForm] = useState(false);
+  const [tbBody, setTbBody] = useState('');
+  const [tbA, setTbA] = useState('');
+  const [tbB, setTbB] = useState('');
+  const [tbC, setTbC] = useState('');
+  const [tbD, setTbD] = useState('');
+  const [tbKey, setTbKey] = useState<OptionLetter>('A');
   const [confirmState, setConfirmState] = useState<{
     title: string;
     message: string;
@@ -191,6 +199,101 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
     );
   };
 
+  const handleExportQualified = () => {
+    const cutoffRank = Math.max(0, activeTeams.length - config.eliminate_count);
+    const qualified = sortedLeaderboard.filter((t) =>
+      t.eliminated !== null ? !t.eliminated : (t.rank ?? 999) <= cutoffRank
+    );
+    const rows = qualified.map((t) => [
+      t.rank ?? '',
+      t.team_name,
+      t.members ?? '',
+      t.team_code,
+      t.points,
+    ]);
+    downloadCsv(
+      'the-instinct-round2-qualified.csv',
+      buildCsv(['rank', 'team_name', 'members', 'team_code', 'points'], rows)
+    );
+  };
+
+  const handleBackupEverything = async () => {
+    setBusy(true);
+    try {
+      const [lb, ans, log] = await Promise.all([
+        rpc.adminExportLeaderboard(true),
+        rpc.adminExportAnswers(true),
+        rpc.adminExportEventLog(),
+      ]);
+      const payload = {
+        exported_at: new Date().toISOString(),
+        config,
+        teams,
+        leaderboard: lb.rows ?? [],
+        answers: ans.rows ?? [],
+        event_log: log.rows ?? [],
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `the-instinct-backup-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setMsg({ tone: 'green', text: 'Full JSON backup downloaded.' });
+    } catch {
+      setMsg({ tone: 'red', text: 'Failed to generate backup.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePrintFinalSheet = () => {
+    const win = window.open('', '_blank', 'width=900,height=700');
+    if (!win) return;
+    const esc = (s: unknown) =>
+      String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    const cutoff = Math.max(0, sortedLeaderboard.length - config.eliminate_count);
+    const rowsHtml = sortedLeaderboard
+      .map((t, idx) => {
+        const isElim = t.eliminated !== null ? t.eliminated : idx >= cutoff;
+        const divider =
+          idx === cutoff && cutoff > 0
+            ? '<tr><td colspan="5" style="border-top:3px solid #000;background:#eee;font-weight:bold;text-align:center;padding:6px;">--- ELIMINATION CUTOFF ---</td></tr>'
+            : '';
+        return `${divider}<tr>
+          <td style="padding:6px;border:1px solid #ccc;">#${esc(t.rank ?? idx + 1)}</td>
+          <td style="padding:6px;border:1px solid #ccc;font-weight:bold;">${esc(t.team_name)}</td>
+          <td style="padding:6px;border:1px solid #ccc;font-family:monospace;">${esc(t.team_code)}</td>
+          <td style="padding:6px;border:1px solid #ccc;text-align:right;">${esc(t.points)}</td>
+          <td style="padding:6px;border:1px solid #ccc;font-weight:bold;">${isElim ? 'ELIMINATED' : 'ADVANCE'}</td>
+        </tr>`;
+      })
+      .join('');
+    win.document.write(`<!doctype html><html><head><title>THE INSTINCT // FINAL RESULTS</title></head>
+      <body style="font-family:sans-serif;padding:24px;color:#000;background:#fff;">
+        <h1 style="margin:0 0 4px;">THE INSTINCT // ROUND 1 — FINAL RESULTS</h1>
+        <p style="margin:0 0 16px;font-size:12px;">AWS SBG Club, DBIT | Exported: ${esc(new Date().toLocaleString())}</p>
+        <table style="width:100%;border-collapse:collapse;font-size:13px;">
+          <thead><tr style="background:#111;color:#fff;">
+            <th style="padding:6px;text-align:left;">RANK</th>
+            <th style="padding:6px;text-align:left;">TEAM</th>
+            <th style="padding:6px;text-align:left;">CODE</th>
+            <th style="padding:6px;text-align:right;">POINTS</th>
+            <th style="padding:6px;text-align:left;">STATUS</th>
+          </tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </body></html>`);
+    win.document.close();
+    win.focus();
+    win.print();
+  };
+
   const sortedLeaderboard = [...activeTeams].sort((a, b) => {
     if (a.rank !== null && b.rank !== null) return a.rank - b.rank;
     return b.points - a.points;
@@ -218,14 +321,16 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
               <Button
                 type="button"
                 disabled={busy || phase !== 'finished'}
-                onClick={() =>
+                onClick={() => {
+                  const reason = window.prompt('Reason for manual tiebreak override:', 'Host decision');
+                  if (!reason || !reason.trim()) return;
                   void runAction(() =>
                     rpc.adminBoundaryOverride(
                       boundary_tie.advancing_team.team_id!,
                       boundary_tie.eliminated_team.team_id!
                     )
-                  )
-                }
+                  );
+                }}
               >
                 ADVANCE {boundary_tie.advancing_team.team_name}
               </Button>
@@ -233,18 +338,85 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                 type="button"
                 variant="secondary"
                 disabled={busy || phase !== 'finished'}
-                onClick={() =>
+                onClick={() => {
+                  const reason = window.prompt('Reason for manual tiebreak override:', 'Host decision');
+                  if (!reason || !reason.trim()) return;
                   void runAction(() =>
                     rpc.adminBoundaryOverride(
                       boundary_tie.eliminated_team.team_id!,
                       boundary_tie.advancing_team.team_id!
                     )
-                  )
-                }
+                  );
+                }}
               >
                 ADVANCE {boundary_tie.eliminated_team.team_name}
               </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => setShowTiebreakForm((v) => !v)}
+              >
+                {showTiebreakForm ? 'HIDE TIEBREAKER' : 'LAUNCH TIEBREAKER QUESTION'}
+              </Button>
             </div>
+            {showTiebreakForm && (
+              <div className="border border-[var(--border-hairline)] bg-[var(--bg-console)] p-3 space-y-2 text-xs font-mono-tech">
+                <p className="text-[var(--accent-amber)] font-bold">
+                  VISIBLE ONLY TO TIED TEAMS ({boundary_tie.advancing_team.team_name} vs{' '}
+                  {boundary_tie.eliminated_team.team_name})
+                </p>
+                <input
+                  type="text"
+                  value={tbBody}
+                  onChange={(e) => setTbBody(e.target.value)}
+                  placeholder="Tiebreaker scenario question..."
+                  className="w-full border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2.5 py-1.5"
+                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input value={tbA} onChange={(e) => setTbA(e.target.value)} placeholder="Option A" className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-1" />
+                  <input value={tbB} onChange={(e) => setTbB(e.target.value)} placeholder="Option B" className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-1" />
+                  <input value={tbC} onChange={(e) => setTbC(e.target.value)} placeholder="Option C" className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-1" />
+                  <input value={tbD} onChange={(e) => setTbD(e.target.value)} placeholder="Option D" className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-1" />
+                </div>
+                <div className="flex items-center gap-2">
+                  <select
+                    value={tbKey}
+                    onChange={(e) => setTbKey(e.target.value as OptionLetter)}
+                    className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-1"
+                  >
+                    <option value="A">KEY: A</option>
+                    <option value="B">KEY: B</option>
+                    <option value="C">KEY: C</option>
+                    <option value="D">KEY: D</option>
+                  </select>
+                  <Button
+                    type="button"
+                    disabled={busy || !tbBody.trim() || !tbA.trim() || !tbB.trim() || !tbC.trim() || !tbD.trim()}
+                    onClick={() =>
+                      void runAction(async () => {
+                        const res = await rpc.adminStartTiebreak({
+                          team_ids: [
+                            boundary_tie.advancing_team.team_id!,
+                            boundary_tie.eliminated_team.team_id!,
+                          ],
+                          body: tbBody.trim(),
+                          option_a: tbA.trim(),
+                          option_b: tbB.trim(),
+                          option_c: tbC.trim(),
+                          option_d: tbD.trim(),
+                          correct_option: tbKey,
+                        });
+                        if (res.ok) setShowTiebreakForm(false);
+                        return res;
+                      }, 'Tiebreaker launched to tied teams.')
+                    }
+                  >
+                    SEND TIEBREAKER
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
         </Panel>
       )}
@@ -692,7 +864,7 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                 </tr>
               ))}
             </Table>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               <Button type="button" variant="secondary" onClick={() => void handleExportLeaderboard()}>
                 CSV: BOARD
               </Button>
@@ -701,6 +873,25 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
               </Button>
               <Button type="button" variant="secondary" onClick={() => void handleExportLog()}>
                 CSV: LOG
+              </Button>
+              <Button type="button" variant="secondary" onClick={() => handleExportQualified()}>
+                CSV: QUALIFIED
+              </Button>
+              <Button type="button" variant="secondary" onClick={() => void handleBackupEverything()}>
+                JSON: BACKUP
+              </Button>
+              <Button type="button" variant="secondary" onClick={() => handlePrintFinalSheet()}>
+                PRINT: RESULTS
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy}
+                onClick={() =>
+                  void runAction(() => rpc.adminCreateSnapshot('Host manual snapshot'), 'Snapshot saved.')
+                }
+              >
+                SNAPSHOT NOW
               </Button>
             </div>
           </div>
@@ -759,25 +950,58 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
               fullWidth
               variant="danger"
               disabled={busy}
-              onClick={() =>
+              onClick={() => {
+                const isLive = config.status !== 'lobby' || config.final_revealed;
+                const reqWord = isLive ? 'RESET LIVE EVENT' : 'RESET';
                 setConfirmState({
                   title: 'RESET EVENT DATA',
-                  message:
-                    'Deletes ALL answers, scores, and round logs, and resets all teams back to LOBBY. Teams and questions are kept. Type RESET to confirm.',
+                  message: isLive
+                    ? 'LIVE EVENT PROTECTION: Pause or finish the event first. Deletes ALL answers, scores, and round logs, and resets teams to LOBBY. Type RESET LIVE EVENT to confirm.'
+                    : 'Deletes ALL answers, scores, and round logs, and resets all teams back to LOBBY. Teams and questions are kept. Type RESET to confirm.',
                   confirmLabel: 'RESET EVENT',
                   submittingLabel: 'RESETTING...',
                   successMessage: 'Event reset to LOBBY',
-                  requireText: 'RESET',
+                  requireText: reqWord,
                   danger: true,
-                  action: () => rpc.adminResetEvent('RESET'),
+                  action: () => rpc.adminResetEvent(reqWord),
+                });
+              }}
+            >
+              RESET EVENT ({config.status !== 'lobby' || config.final_revealed ? 'LIVE GUARD' : 'REHEARSAL'})
+            </Button>
+            <Button
+              type="button"
+              fullWidth
+              variant="danger"
+              disabled={busy}
+              onClick={() =>
+                setConfirmState({
+                  title: 'PURGE ALL EVENT DATA (POST-EVENT)',
+                  message:
+                    'Permanently deletes ALL answers, progress, snapshots, adjustments, announcements, client errors, and non-staff logs. Type PURGE to confirm.',
+                  confirmLabel: 'PURGE DATA',
+                  submittingLabel: 'PURGING...',
+                  successMessage: 'Event data purged.',
+                  requireText: 'PURGE',
+                  danger: true,
+                  action: () => rpc.adminPurgeEventData('PURGE'),
                 })
               }
             >
-              RESET EVENT (REHEARSAL)
+              PURGE EVENT DATA
             </Button>
           </div>
         </Panel>
       </div>
+
+      <AdminIntegrityPanel
+        teams={teams}
+        announcement={data.announcement}
+        practiceActive={Boolean(config.practice_active)}
+        recentLog={data.recent_log ?? []}
+        busy={busy}
+        onRunAction={runAction}
+      />
 
       <ConfirmDialog
         open={Boolean(confirmState)}
