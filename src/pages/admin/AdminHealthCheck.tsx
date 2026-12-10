@@ -24,7 +24,7 @@ export function AdminHealthCheck({
 
   const checks = [
     {
-      label: 'Database Schema Version (v11 + RPCs)',
+      label: 'Database Schema Version (v12 + RPCs)',
       ok: dbOk,
       detail: schemaStatus
         ? `v${schemaStatus.version} / v${schemaStatus.required_version}${

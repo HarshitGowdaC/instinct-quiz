@@ -64,11 +64,14 @@ export function useAutoAdvanceDriver({
           onAdvancedRef.current();
           return;
         }
-        // Server refused transition because min_open_seconds or clock hasn't elapsed yet.
-        // Schedule a calm re-check if early-locked so we don't stall waiting the full question timer.
+        // Server refused transition because min_open_seconds or clock skew hasn't elapsed yet.
+        // Retry if early-locked OR if client clock hit deadline slightly before server clock.
         if (allowEarlyRetry && sharedServerClock.getRemainingMs(deadline) > 1500) {
           const retryMs = 2000 + Math.floor(Math.random() * 600);
           timers.push(window.setTimeout(() => void triggerAdvance(0, true), retryMs));
+        } else if (!allowEarlyRetry && attempt < 3) {
+          const skewRetryMs = 500 + Math.floor(Math.random() * 400);
+          timers.push(window.setTimeout(() => void triggerAdvance(attempt + 1, false), skewRetryMs));
         } else {
           onAdvancedRef.current();
         }

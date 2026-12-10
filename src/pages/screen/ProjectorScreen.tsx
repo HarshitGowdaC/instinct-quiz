@@ -575,11 +575,21 @@ export default function ProjectorScreen() {
                 const elimStart = Math.max(0, data.leaderboard.length - (data.eliminate_count + 2));
                 const advRows = data.leaderboard.slice(0, elimStart);
                 const elimZoneRows = data.leaderboard.slice(elimStart);
-                const advPages = Math.max(1, Math.ceil(advRows.length / 12));
-                const curAdvPage = boardPage % advPages;
-                const advSlice = advRows.slice(curAdvPage * 12, (curAdvPage + 1) * 12);
                 const elimPages = Math.max(1, Math.ceil(elimZoneRows.length / 12));
-                const curElimPage = revealedCount < data.leaderboard.length ? 0 : boardPage % elimPages;
+                const currentRevealIdx = Math.max(0, data.leaderboard.length - 1 - revealedCount);
+                const revealInElimZone = currentRevealIdx >= elimStart;
+                const curElimPage =
+                  revealedCount < data.leaderboard.length && revealInElimZone
+                    ? Math.floor((currentRevealIdx - elimStart) / 12) % elimPages
+                    : revealedCount < data.leaderboard.length
+                    ? 0
+                    : boardPage % elimPages;
+                const advPages = Math.max(1, Math.ceil(advRows.length / 12));
+                const curAdvPage =
+                  revealedCount < data.leaderboard.length && !revealInElimZone
+                    ? Math.floor(currentRevealIdx / 12) % advPages
+                    : boardPage % advPages;
+                const advSlice = advRows.slice(curAdvPage * 12, (curAdvPage + 1) * 12);
                 const elimSlice = elimZoneRows.slice(curElimPage * 12, (curElimPage + 1) * 12);
                 return (
                   <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-hairline)] flex-1 overflow-hidden">

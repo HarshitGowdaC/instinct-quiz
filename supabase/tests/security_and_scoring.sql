@@ -251,11 +251,15 @@ begin
   assert (public.admin_reset_event('RESET')->>'error') = 'UNAUTHORIZED', 'Volunteer must not reset event';
   assert (public.admin_void_question(1, 'exclude', 'test')->>'error') = 'UNAUTHORIZED', 'Volunteer must not void question';
 
-  -- Restore admin context & test 0011 fixes: advance_event guard in self_paced, key check, Q0 preserve, staff revoke, purge
+  -- Restore admin context & test 0011/0012 fixes: advance_event guard in self_paced, key check, Q0 preserve, staff revoke, purge
   perform set_config('request.jwt.claim.sub', '99999999-9999-9999-9999-999999999999', true);
 
+  -- Pause before resetting active round from Section 6 (live-event reset guard)
+  assert (public.admin_reset_event('RESET')->>'error') = 'PAUSE_OR_FINISH_REQUIRED', 'Unpaused live round must require pause/finish before reset';
+  perform public.admin_set_pause(true);
+
   -- 9. Self-paced round must NOT be hijacked by advance_event()
-  perform public.admin_reset_event('RESET');
+  assert (public.admin_reset_event('RESET')->>'ok')::boolean = true, 'Paused round reset must succeed';
   perform public.admin_update_scoring_and_mode('self_paced', 'speed', 500, 500, 20, 0, false);
   perform public.admin_start_round();
   update public.config set question_ends_at = now() - interval '5 seconds' where id = 1;
@@ -263,7 +267,22 @@ begin
   assert (select flow_phase from public.config where id = 1) = 'open', 'advance_event must ignore self_paced mode';
   assert (select status from public.config where id = 1) = 'question_open', 'self_paced must stay question_open';
 
-  -- 10. Verify no duplicate overloads for record_tab_leave / admin_void_question
+  -- 10. Verify get_state().locked_option matches shuffled display option in synced mode + single RPC overloads
+  perform public.admin_set_pause(true);
+  assert (public.admin_reset_event('RESET')->>'ok')::boolean = true, 'Paused reset before synced lock test';
+  update public.questions set shuffle_options = true where question_no = 1;
+  perform public.admin_update_scoring_and_mode('synced', 'speed', 500, 500, 20, 0, false);
+  perform public.admin_start_round();
+  declare
+    v_tok_sync uuid := (public.team_login('TESTAA', true)->>'session_token')::uuid;
+    v_sub_sync jsonb;
+    v_state_sync jsonb;
+  begin
+    v_sub_sync := public.submit_answer(v_tok_sync, 1, 'B');
+    v_state_sync := public.get_state(v_tok_sync);
+    assert (v_state_sync->>'locked_option') = (v_sub_sync->>'option'), 'get_state locked_option must match submit_answer display option';
+  end;
+
   assert (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = 'record_tab_leave') = 1, 'record_tab_leave must have 1 overload';
   assert (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = 'admin_void_question') = 1, 'admin_void_question must have 1 overload';
 
@@ -272,7 +291,8 @@ begin
   perform public.admin_upsert_staff('88888888-8888-8888-8888-888888888888', 'test-volunteer@example.com', 'volunteer', true);
   assert (select count(*) from public.admin_users where user_id = '88888888-8888-8888-8888-888888888888') = 0, 'demoted staff must be removed from admin_users';
 
-  -- 12. Purge event data
+  -- 12. Pause & purge event data
+  perform public.admin_set_pause(true);
   assert (public.admin_purge_event_data('PURGE')->>'ok')::boolean = true, 'admin_purge_event_data must succeed';
   assert (select count(*) from public.team_progress) = 0, 'team_progress must be empty after purge';
   assert (select count(*) from public.teams) = 0, 'teams must be empty after purge';

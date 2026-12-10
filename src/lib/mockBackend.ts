@@ -432,9 +432,11 @@ function advanceTeamLazy(db: MockDb, teamId: string, now: number) {
   }
 
   const activeNonTest = db.teams.filter((t) => t.status === 'active' && !t.is_test);
+  const completionCohort =
+    activeNonTest.length > 0 ? activeNonTest : db.teams.filter((t) => t.status === 'active');
   if (
-    activeNonTest.length > 0 &&
-    activeNonTest.every((t) => {
+    completionCohort.length > 0 &&
+    completionCohort.every((t) => {
       const p = db.team_progress.find((pr) => pr.team_id === t.id);
       return p && (p.status === 'finished' || p.status === 'timed_out');
     })
@@ -694,16 +696,18 @@ export const mockRpc = {
     }
     const tp = ensureProgress(db, team.id);
     const phase = getPhase(db);
-    const lb = computeLeaderboard(db, false);
+    const lb = computeLeaderboard(db, team.is_test);
     const mine = lb.find((e) => e.team_id === team.id);
     const locked = db.answers.find(
       (a) => a.team_id === team.id && a.question_no === db.config.current_question_no
     );
     const myPoints = mine?.points ?? 0;
-    const hideSelfPacedPoints =
-      db.config.flow_mode === 'self_paced' &&
-      ((db.config.status !== 'finished' && !db.config.show_leaderboard_during_round) ||
-        (db.config.status === 'finished' && !db.config.results_open && !db.config.final_revealed));
+    const hidePoints =
+      db.config.flow_mode === 'self_paced'
+        ? (db.config.status === 'question_open' && !db.config.show_leaderboard_during_round) ||
+          (db.config.status === 'finished' && !db.config.results_open && !db.config.final_revealed)
+        : (!db.config.show_leaderboard_to_teams &&
+            (phase === 'open' || phase === 'closed' || (phase === 'finished' && !db.config.final_revealed)));
 
     const lockSummary = getActiveLockSummary(db, db.config.current_question_no);
     return {
@@ -741,8 +745,8 @@ export const mockRpc = {
       team_status: tp.status,
       team_index: tp.current_index,
       answered_count: db.answers.filter((a) => a.team_id === team.id).length,
-      my_points: hideSelfPacedPoints ? null : myPoints,
-      my_rank: hideSelfPacedPoints ? null : mine?.rank ?? null,
+      my_points: hidePoints ? null : myPoints,
+      my_rank: hidePoints ? null : mine?.rank ?? null,
       has_locked: Boolean(locked),
       locked_option: locked?.selected_option ?? null,
       teams_joined: db.teams.filter(
@@ -1020,9 +1024,11 @@ export const mockRpc = {
     if (!team) return { ok: false, error: 'SESSION_REPLACED', server_now: new Date().toISOString() };
     const hidden =
       (db.config.flow_mode === 'self_paced' &&
-        db.config.status !== 'finished' &&
-        !db.config.show_leaderboard_during_round) ||
-      (db.config.flow_mode === 'synced' && !db.config.show_leaderboard_to_teams);
+        ((db.config.status !== 'finished' && !db.config.show_leaderboard_during_round) ||
+          (db.config.status === 'finished' && !db.config.results_open && !db.config.final_revealed))) ||
+      (db.config.flow_mode === 'synced' &&
+        !db.config.show_leaderboard_to_teams &&
+        !db.config.final_revealed);
     if (hidden) {
       return { ok: true, hidden: true, top: [], mine: null, server_now: new Date().toISOString() };
     }
@@ -1040,7 +1046,12 @@ export const mockRpc = {
     const db = loadDb();
     const phase = getPhase(db);
     const q = db.questions.find((item) => item.question_no === db.config.current_question_no);
-    const lb = phase === 'closed' || phase === 'finished' ? computeLeaderboard(db, false) : [];
+    const lb =
+      phase === 'closed' ||
+      phase === 'finished' ||
+      (db.config.flow_mode === 'self_paced' && db.config.show_leaderboard_during_round)
+        ? computeLeaderboard(db, false)
+        : [];
     let optionCounts: Record<OptionLetter, number> | null = null;
     if (phase === 'closed' && db.config.current_question_no > 0) {
       optionCounts = { A: 0, B: 0, C: 0, D: 0 };
@@ -1485,6 +1496,9 @@ export const mockRpc = {
 
   admin_skip_to_next() {
     const db = loadDb();
+    if (db.config.flow_mode !== 'synced') {
+      return { ok: false, error: 'SYNCED_ONLY' };
+    }
     const now = Date.now();
     if (db.config.flow_phase === 'open') {
       db.config.flow_phase = 'reveal';
@@ -1494,12 +1508,30 @@ export const mockRpc = {
       db.config.paused_remaining_ms = null;
       saveDb(db);
     } else if (db.config.flow_phase === 'reveal' || db.config.flow_phase === 'gap') {
-      db.config.flow_phase = 'gap';
-      db.config.phase_ends_at = new Date(now).toISOString();
-      db.config.paused = false;
-      db.config.paused_remaining_ms = null;
-      saveDb(db);
-      this.advance_event();
+      if (!db.config.auto_advance) {
+        if (db.config.current_question_no >= 15) {
+          finalizeMockRound(db);
+        } else {
+          db.config.status = 'question_open';
+          db.config.flow_phase = 'open';
+          db.config.current_question_no += 1;
+          db.config.question_started_at = new Date(now).toISOString();
+          db.config.question_ends_at = new Date(
+            now + db.config.question_duration_s * 1000
+          ).toISOString();
+          db.config.phase_ends_at = null;
+          db.config.paused = false;
+          db.config.paused_remaining_ms = null;
+        }
+        saveDb(db);
+      } else {
+        db.config.flow_phase = 'gap';
+        db.config.phase_ends_at = new Date(now).toISOString();
+        db.config.paused = false;
+        db.config.paused_remaining_ms = null;
+        saveDb(db);
+        this.advance_event();
+      }
     }
     return { ok: true };
   },
@@ -1544,6 +1576,9 @@ export const mockRpc = {
 
   admin_end_round_now() {
     const db = loadDb();
+    if (db.config.status !== 'question_open') {
+      return { ok: false, error: 'ROUND_NOT_ACTIVE' };
+    }
     const now = Date.now();
     const durMs = db.config.question_duration_s * 1000;
     if (db.config.flow_mode === 'self_paced' && db.config.status === 'question_open') {
@@ -1972,6 +2007,7 @@ export const mockRpc = {
     const testIds = new Set(db.teams.filter((t) => t.is_test).map((t) => t.id));
     db.teams = db.teams.filter((t) => !t.is_test);
     db.answers = db.answers.filter((a) => !testIds.has(a.team_id));
+    db.team_progress = db.team_progress.filter((p) => !testIds.has(p.team_id));
     saveDb(db);
     return { ok: true, deleted_teams: testIds.size };
   },

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import ProjectorScreen from '../pages/screen/ProjectorScreen';
 import { QuestionScreen } from '../pages/team/QuestionScreen';
 import { RpcRequestError, formatRpcException } from './errors';
 import { mockRpc } from './mockBackend';
@@ -196,5 +197,147 @@ describe('total sweep regression suite', () => {
 
     expect(mockRpc.admin_reset_event('RESET LIVE EVENT').ok).toBe(true);
     expect(mockRpc.admin_get_dashboard().phase).toBe('lobby');
+  });
+
+  it('BUG-036: QuestionScreen shows timeout toast when autoLockOnTimeout submit fails', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(rpc, 'submitAnswer').mockResolvedValue({
+      ok: false,
+      error: 'TIME_EXPIRED',
+      server_now: new Date().toISOString(),
+    });
+    const pastEnd = new Date(Date.now() - 1000).toISOString();
+    const futureEnd = new Date(Date.now() + 20_000).toISOString();
+    const q = {
+      question_no: 1,
+      body: 'Auto lock failure test',
+      option_a: 'Opt A',
+      option_b: 'Opt B',
+      option_c: 'Opt C',
+      option_d: 'Opt D',
+    };
+
+    const { rerender } = render(
+      <QuestionScreen
+        token="t1"
+        teamName="Alpha"
+        question={q}
+        endsAt={futureEnd}
+        durationS={60}
+        graceMs={1500}
+        autoLockOnTimeout
+        serverLockedOption={null}
+        connected
+        onLocked={vi.fn()}
+        onSessionReplaced={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Opt B/i }));
+    rerender(
+      <QuestionScreen
+        token="t1"
+        teamName="Alpha"
+        question={q}
+        endsAt={pastEnd}
+        durationS={60}
+        graceMs={1500}
+        autoLockOnTimeout
+        serverLockedOption={null}
+        connected
+        onLocked={vi.fn()}
+        onSessionReplaced={vi.fn()}
+      />
+    );
+
+    await vi.advanceTimersByTimeAsync(200);
+    expect(screen.getByText(/Time expired before your lock reached the server/i)).toBeTruthy();
+  });
+
+  it('BUG-037: useAutoAdvanceDriver retries hard deadline if server clock skew rejects first call', async () => {
+    vi.useFakeTimers();
+    const advanceSpy = vi
+      .spyOn(rpc, 'advanceEvent')
+      .mockResolvedValueOnce({
+        ok: true,
+        phase: 'open',
+        flow_phase: 'open',
+        current_question_no: 1,
+        question_ends_at: new Date(Date.now() - 100).toISOString(),
+        question_duration_s: 60,
+        final_revealed: false,
+        eliminate_count: 10,
+        teams_joined: 1,
+        teams_locked: 0,
+        correct_option: null,
+        leaderboard: [],
+        server_now: new Date().toISOString(),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        phase: 'closed',
+        flow_phase: 'reveal',
+        current_question_no: 1,
+        question_ends_at: new Date(Date.now() - 100).toISOString(),
+        phase_ends_at: new Date(Date.now() + 8000).toISOString(),
+        question_duration_s: 60,
+        final_revealed: false,
+        eliminate_count: 10,
+        teams_joined: 1,
+        teams_locked: 0,
+        correct_option: 'C',
+        leaderboard: [],
+        server_now: new Date().toISOString(),
+      });
+
+    render(
+      <DriverHarness
+        enabled
+        paused={false}
+        flowPhase="open"
+        questionNo={1}
+        questionEndsAt={new Date(Date.now() - 100).toISOString()}
+        allActiveLocked={false}
+        onAdvanced={vi.fn()}
+      />
+    );
+
+    await vi.advanceTimersByTimeAsync(900);
+    expect(advanceSpy).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(advanceSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('BUG-005 & BUG-039: ProjectorScreen final reveal includes eliminated rank #25 (not cut off at 18)', async () => {
+    const leaderboard = Array.from({ length: 25 }, (_, i) => ({
+      team_id: `t-${i + 1}`,
+      rank: i + 1,
+      team_name: `Squad ${i + 1}`,
+      points: 1000 - i * 20,
+      total_ms: 10000 + i * 500,
+      eliminated: i >= 15,
+    }));
+
+    vi.spyOn(rpc, 'getPublicState').mockResolvedValue({
+      ok: true,
+      flow_mode: 'self_paced',
+      scoring_mode: 'speed',
+      phase: 'finished',
+      flow_phase: 'finished',
+      current_question_no: 15,
+      question_ends_at: null,
+      question_duration_s: 60,
+      final_revealed: true,
+      eliminate_count: 10,
+      teams_joined: 25,
+      teams_locked: 0,
+      correct_option: null,
+      leaderboard,
+      server_now: new Date().toISOString(),
+    });
+
+    render(<ProjectorScreen />);
+    expect(await screen.findByText('Squad 25')).toBeTruthy();
+    expect(await screen.findByText('ELIMINATED', {}, { timeout: 2500 })).toBeTruthy();
   });
 });

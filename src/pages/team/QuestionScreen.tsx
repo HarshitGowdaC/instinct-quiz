@@ -283,7 +283,7 @@ export function QuestionScreen({
           )
         ) : paused ? (
           <Toast tone="amber" message="Quiz paused by host. Stand by." />
-        ) : expired && !sending && (!autoLockOnTimeout || !selected) ? (
+        ) : expired && !sending && (!autoLockOnTimeout || !selected || autoSubmittedRef.current) ? (
           <Toast
             tone="red"
             message={statusMsg || 'Time up. Not locked, so no answer counted.'}
