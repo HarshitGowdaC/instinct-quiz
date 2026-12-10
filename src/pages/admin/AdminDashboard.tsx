@@ -1,8 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Badge, Button, ConfirmDialog, Panel, Stat, Table, Toast } from '../../components/ui';
 import { buildCsv, downloadCsv } from '../../lib/csv';
+import { formatRpcException } from '../../lib/errors';
 import { rpc } from '../../lib/rpc';
-import type { AdminDashboardResponse, OptionLetter } from '../../lib/types';
+import { calculateSpeedPoints } from '../../lib/scoring';
+import type { AdminDashboardResponse, OptionLetter, TiebreakRow } from '../../lib/types';
 import { AdminIntegrityPanel } from './AdminIntegrityPanel';
 
 interface AdminDashboardProps {
@@ -31,6 +33,7 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
   const [tbC, setTbC] = useState('');
   const [tbD, setTbD] = useState('');
   const [tbKey, setTbKey] = useState<OptionLetter>('A');
+  const [tiebreakRows, setTiebreakRows] = useState<TiebreakRow[]>([]);
   const [confirmState, setConfirmState] = useState<{
     title: string;
     message: string;
@@ -43,6 +46,41 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
   } | null>(null);
 
   const { config, phase, current_question, not_locked_teams, teams, boundary_tie } = data;
+
+  // Keep editable inputs synced when config resets or updates on server
+  useEffect(() => {
+    setDurationInput(config.question_duration_s);
+    setElimInput(config.eliminate_count);
+    setRevealInput(config.reveal_seconds ?? 8);
+    setGapInput(config.gap_seconds ?? 4);
+    setMinOpenInput(config.min_open_seconds ?? 10);
+    setBasePtsInput(config.base_points ?? 500);
+    setBonusMaxInput(config.speed_bonus_max ?? 500);
+    setWindowMinInput(config.round_window_minutes ?? 20);
+  }, [
+    config.question_duration_s,
+    config.eliminate_count,
+    config.reveal_seconds,
+    config.gap_seconds,
+    config.min_open_seconds,
+    config.base_points,
+    config.speed_bonus_max,
+    config.round_window_minutes,
+  ]);
+
+  useEffect(() => {
+    if (!config.tiebreak_active) {
+      setTiebreakRows([]);
+      return;
+    }
+    void rpc
+      .adminGetTiebreakStatus()
+      .then((res) => {
+        if (res.ok && res.rows) setTiebreakRows(res.rows);
+      })
+      .catch(() => undefined);
+  }, [config.tiebreak_active, data.server_now]);
+
   const activeTeams = teams.filter((t) => t.status === 'active' && !t.is_test);
   const onlineTeams = activeTeams.filter((t) => t.online);
   const lockedCount =
@@ -52,8 +90,7 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
   const finishedCount = activeTeams.filter(
     (t) => t.progress_status === 'finished' || t.progress_status === 'timed_out'
   ).length;
-  const isLobbyStart =
-    (config.flow_phase ?? phase) === 'lobby' && config.status === 'lobby';
+  const isLobbyStart = (config.flow_phase ?? phase) === 'lobby' && config.status === 'lobby';
   const isRunningRound = isSelfPaced
     ? config.status === 'question_open'
     : config.flow_phase === 'open' || config.flow_phase === 'reveal' || config.flow_phase === 'gap';
@@ -71,14 +108,29 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
         return 'Not signed in as admin.';
       case 'CONFIRM_REQUIRED':
         return 'Confirmation text did not match.';
+      case 'PAUSE_OR_FINISH_REQUIRED':
+        return 'Pause or finish the live event before resetting.';
+      case 'ALREADY_STARTED':
+      case 'ROUND_ALREADY_STARTED':
+        return 'Round has already started; setting is locked.';
+      case 'ROUND_NOT_ACTIVE':
+        return 'No active round is currently running.';
       case 'Q15_NOT_CLOSED':
         return 'Question 15 must be closed before finishing the quiz.';
       case 'NOT_OPEN':
         return 'No question is currently open.';
       case 'NOT_FINISHED':
         return 'Finish the quiz before revealing eliminations.';
+      case 'QUESTION_MISSING':
+        return 'Questions are not loaded. Import 15 questions first.';
+      case 'REASON_REQUIRED':
+        return 'A reason is required for this audit action.';
+      case 'SYNCED_ONLY':
+        return 'Skip to next applies to synced mode only.';
+      case 'RATE_LIMITED':
+        return 'Rate limit hit. Wait a few seconds and try again.';
       default:
-        return code ? `Action failed: ${code}` : 'Network error, try again.';
+        return code ? `Action failed: ${code}` : 'Unexpected empty server response.';
     }
   };
 
@@ -98,8 +150,9 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
         setMsg({ tone: 'green', text: successText });
       }
       await onRefresh();
-    } catch {
-      setMsg({ tone: 'red', text: 'Network error, try again.' });
+    } catch (err) {
+      const f = formatRpcException(err, 'Command failed.');
+      setMsg({ tone: 'red', text: f.detail ? `${f.message} (Details: ${f.detail})` : f.message });
     } finally {
       setBusy(false);
     }
@@ -122,81 +175,113 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
       setConfirmState(null);
       await onRefresh();
     } catch (err) {
-      if (err instanceof Error && err.message) {
-        if (err.message.includes('schema cache')) {
-          throw new Error(
-            'Database function missing from PostgREST schema cache. Run 0007_self_paced_and_speed_scoring.sql and 0008_reload_schema_cache.sql in Supabase SQL Editor.'
-          );
-        }
-        throw err;
-      }
-      throw new Error('Network error, try again.');
+      const f = formatRpcException(err, 'Action failed.');
+      throw new Error(f.detail ? `${f.message} (${f.detail})` : f.message);
     } finally {
       setBusy(false);
     }
   };
 
   const handleExportLeaderboard = async () => {
-    const res = await rpc.adminExportLeaderboard(includeTestExport);
-    if (!res.ok || !res.rows) return;
-    const rows = (res.rows as Array<Record<string, unknown>>).map((r) => [
-      r.rank,
-      r.team_name,
-      r.points,
-      r.total_ms,
-      r.eliminated ?? '',
-    ]);
-    downloadCsv(
-      'the-instinct-leaderboard.csv',
-      buildCsv(['rank', 'team_name', 'points', 'total_ms', 'eliminated'], rows)
-    );
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await rpc.adminExportLeaderboard(includeTestExport);
+      if (!res.ok || !res.rows) {
+        setMsg({ tone: 'red', text: mapAdminError(res.error) });
+        return;
+      }
+      const rows = (res.rows as Array<Record<string, unknown>>).map((r) => [
+        r.rank,
+        r.team_name,
+        r.points,
+        r.total_ms,
+        r.eliminated ?? '',
+      ]);
+      downloadCsv(
+        'the-instinct-leaderboard.csv',
+        buildCsv(['rank', 'team_name', 'points', 'total_ms', 'eliminated'], rows)
+      );
+      setMsg({ tone: 'green', text: 'Leaderboard CSV downloaded.' });
+    } catch (err) {
+      const f = formatRpcException(err, 'Export failed.');
+      setMsg({ tone: 'red', text: f.detail ? `${f.message} (${f.detail})` : f.message });
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleExportAnswers = async () => {
-    const res = await rpc.adminExportAnswers(includeTestExport);
-    if (!res.ok || !res.rows) return;
-    const rows = (res.rows as Array<Record<string, unknown>>).map((r) => [
-      r.team_name,
-      r.team_code,
-      r.question_no,
-      r.selected_option,
-      r.is_correct,
-      r.points,
-      r.response_ms,
-      r.submitted_at,
-    ]);
-    downloadCsv(
-      'the-instinct-answers.csv',
-      buildCsv(
-        [
-          'team_name',
-          'team_code',
-          'question_no',
-          'selected_option',
-          'is_correct',
-          'points',
-          'response_ms',
-          'submitted_at',
-        ],
-        rows
-      )
-    );
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await rpc.adminExportAnswers(includeTestExport);
+      if (!res.ok || !res.rows) {
+        setMsg({ tone: 'red', text: mapAdminError(res.error) });
+        return;
+      }
+      const rows = (res.rows as Array<Record<string, unknown>>).map((r) => [
+        r.team_name,
+        r.team_code,
+        r.question_no,
+        r.selected_option,
+        r.is_correct,
+        r.points,
+        r.response_ms,
+        r.submitted_at,
+      ]);
+      downloadCsv(
+        'the-instinct-answers.csv',
+        buildCsv(
+          [
+            'team_name',
+            'team_code',
+            'question_no',
+            'selected_option',
+            'is_correct',
+            'points',
+            'response_ms',
+            'submitted_at',
+          ],
+          rows
+        )
+      );
+      setMsg({ tone: 'green', text: 'Answers CSV downloaded.' });
+    } catch (err) {
+      const f = formatRpcException(err, 'Export failed.');
+      setMsg({ tone: 'red', text: f.detail ? `${f.message} (${f.detail})` : f.message });
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleExportLog = async () => {
-    const res = await rpc.adminExportEventLog();
-    if (!res.ok || !res.rows) return;
-    const rows = (res.rows as Array<Record<string, unknown>>).map((r) => [
-      r.id,
-      r.at,
-      r.actor,
-      r.action,
-      JSON.stringify(r.detail ?? {}),
-    ]);
-    downloadCsv(
-      'the-instinct-event-log.csv',
-      buildCsv(['id', 'at', 'actor', 'action', 'detail'], rows)
-    );
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await rpc.adminExportEventLog();
+      if (!res.ok || !res.rows) {
+        setMsg({ tone: 'red', text: mapAdminError(res.error) });
+        return;
+      }
+      const rows = (res.rows as Array<Record<string, unknown>>).map((r) => [
+        r.id,
+        r.at,
+        r.actor,
+        r.action,
+        JSON.stringify(r.detail ?? {}),
+      ]);
+      downloadCsv(
+        'the-instinct-event-log.csv',
+        buildCsv(['id', 'at', 'actor', 'action', 'detail'], rows)
+      );
+      setMsg({ tone: 'green', text: 'Event log CSV downloaded.' });
+    } catch (err) {
+      const f = formatRpcException(err, 'Export failed.');
+      setMsg({ tone: 'red', text: f.detail ? `${f.message} (${f.detail})` : f.message });
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleExportQualified = () => {
@@ -215,16 +300,25 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
       'the-instinct-round2-qualified.csv',
       buildCsv(['rank', 'team_name', 'members', 'team_code', 'points'], rows)
     );
+    setMsg({ tone: 'green', text: `Downloaded ${qualified.length} qualified teams.` });
   };
 
   const handleBackupEverything = async () => {
     setBusy(true);
+    setMsg(null);
     try {
       const [lb, ans, log] = await Promise.all([
         rpc.adminExportLeaderboard(true),
         rpc.adminExportAnswers(true),
         rpc.adminExportEventLog(),
       ]);
+      if (!lb.ok || !ans.ok || !log.ok) {
+        setMsg({
+          tone: 'red',
+          text: mapAdminError(lb.error || ans.error || log.error),
+        });
+        return;
+      }
       const payload = {
         exported_at: new Date().toISOString(),
         config,
@@ -241,8 +335,9 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
       a.click();
       URL.revokeObjectURL(url);
       setMsg({ tone: 'green', text: 'Full JSON backup downloaded.' });
-    } catch {
-      setMsg({ tone: 'red', text: 'Failed to generate backup.' });
+    } catch (err) {
+      const f = formatRpcException(err, 'Failed to generate backup.');
+      setMsg({ tone: 'red', text: f.detail ? `${f.message} (${f.detail})` : f.message });
     } finally {
       setBusy(false);
     }
@@ -250,7 +345,10 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
 
   const handlePrintFinalSheet = () => {
     const win = window.open('', '_blank', 'width=900,height=700');
-    if (!win) return;
+    if (!win) {
+      setMsg({ tone: 'red', text: 'Pop-up blocked. Allow pop-ups to print final results sheet.' });
+      return;
+    }
     const esc = (s: unknown) =>
       String(s ?? '')
         .replace(/&/g, '&amp;')
@@ -299,9 +397,75 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
     return b.points - a.points;
   });
 
+  const ex10 = calculateSpeedPoints({
+    isCorrect: true,
+    responseMs: 10_000,
+    durationMs: durationInput * 1000,
+    scoringMode: config.scoring_mode ?? 'speed',
+    basePoints: basePtsInput,
+    speedBonusMax: bonusMaxInput,
+  });
+  const ex40 = calculateSpeedPoints({
+    isCorrect: true,
+    responseMs: 40_000,
+    durationMs: durationInput * 1000,
+    scoringMode: config.scoring_mode ?? 'speed',
+    basePoints: basePtsInput,
+    speedBonusMax: bonusMaxInput,
+  });
+
   return (
     <div className="space-y-4">
       {msg && <Toast tone={msg.tone} message={msg.text} />}
+
+      {config.tiebreak_active && (
+        <Panel
+          label="TIEBREAKER Q16 ACTIVE // LIVE RESPONSES"
+          rightSlot={
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={busy}
+              onClick={() => void runAction(() => rpc.adminCloseTiebreak(), 'Tiebreaker closed.')}
+            >
+              CLOSE TIEBREAKER
+            </Button>
+          }
+          className="border-[var(--accent-amber)]"
+        >
+          {tiebreakRows.length === 0 ? (
+            <p className="font-mono-tech text-xs text-[var(--text-muted)]">
+              Waiting for tied teams to lock tiebreaker Q16...
+            </p>
+          ) : (
+            <div className="space-y-1.5 font-mono-tech text-xs">
+              {tiebreakRows.map((row) => (
+                <div
+                  key={row.team_id}
+                  className="flex items-center justify-between border border-[var(--border-hairline)] bg-[var(--bg-console)] px-3 py-2"
+                >
+                  <span className="font-bold">{row.team_name}</span>
+                  <div className="flex items-center gap-2">
+                    {row.selected_option ? (
+                      <>
+                        <Badge tone={row.is_correct ? 'green' : 'red'}>
+                          {row.selected_option} · {row.is_correct ? 'CORRECT' : 'WRONG'}
+                        </Badge>
+                        <span className="text-[11px] text-[var(--text-muted)]">
+                          {row.submitted_at ? new Date(row.submitted_at).toLocaleTimeString() : ''}
+                        </span>
+                      </>
+                    ) : (
+                      <Badge tone="neutral">PENDING</Badge>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Panel>
+      )}
 
       {boundary_tie && (
         <Panel
@@ -324,11 +488,14 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                 onClick={() => {
                   const reason = window.prompt('Reason for manual tiebreak override:', 'Host decision');
                   if (!reason || !reason.trim()) return;
-                  void runAction(() =>
-                    rpc.adminBoundaryOverride(
-                      boundary_tie.advancing_team.team_id!,
-                      boundary_tie.eliminated_team.team_id!
-                    )
+                  void runAction(
+                    () =>
+                      rpc.adminBoundaryOverride(
+                        boundary_tie.advancing_team.team_id!,
+                        boundary_tie.eliminated_team.team_id!,
+                        reason.trim()
+                      ),
+                    `Advanced ${boundary_tie.advancing_team.team_name}.`
                   );
                 }}
               >
@@ -341,11 +508,14 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                 onClick={() => {
                   const reason = window.prompt('Reason for manual tiebreak override:', 'Host decision');
                   if (!reason || !reason.trim()) return;
-                  void runAction(() =>
-                    rpc.adminBoundaryOverride(
-                      boundary_tie.eliminated_team.team_id!,
-                      boundary_tie.advancing_team.team_id!
-                    )
+                  void runAction(
+                    () =>
+                      rpc.adminBoundaryOverride(
+                        boundary_tie.eliminated_team.team_id!,
+                        boundary_tie.advancing_team.team_id!,
+                        reason.trim()
+                      ),
+                    `Advanced ${boundary_tie.eliminated_team.team_name}.`
                   );
                 }}
               >
@@ -374,10 +544,30 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                   className="w-full border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2.5 py-1.5"
                 />
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <input value={tbA} onChange={(e) => setTbA(e.target.value)} placeholder="Option A" className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-1" />
-                  <input value={tbB} onChange={(e) => setTbB(e.target.value)} placeholder="Option B" className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-1" />
-                  <input value={tbC} onChange={(e) => setTbC(e.target.value)} placeholder="Option C" className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-1" />
-                  <input value={tbD} onChange={(e) => setTbD(e.target.value)} placeholder="Option D" className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-1" />
+                  <input
+                    value={tbA}
+                    onChange={(e) => setTbA(e.target.value)}
+                    placeholder="Option A"
+                    className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-1"
+                  />
+                  <input
+                    value={tbB}
+                    onChange={(e) => setTbB(e.target.value)}
+                    placeholder="Option B"
+                    className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-1"
+                  />
+                  <input
+                    value={tbC}
+                    onChange={(e) => setTbC(e.target.value)}
+                    placeholder="Option C"
+                    className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-1"
+                  />
+                  <input
+                    value={tbD}
+                    onChange={(e) => setTbD(e.target.value)}
+                    placeholder="Option D"
+                    className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-2 py-1"
+                  />
                 </div>
                 <div className="flex items-center gap-2">
                   <select
@@ -392,7 +582,14 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                   </select>
                   <Button
                     type="button"
-                    disabled={busy || !tbBody.trim() || !tbA.trim() || !tbB.trim() || !tbC.trim() || !tbD.trim()}
+                    disabled={
+                      busy ||
+                      !tbBody.trim() ||
+                      !tbA.trim() ||
+                      !tbB.trim() ||
+                      !tbC.trim() ||
+                      !tbD.trim()
+                    }
                     onClick={() =>
                       void runAction(async () => {
                         const res = await rpc.adminStartTiebreak({
@@ -407,7 +604,15 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                           option_d: tbD.trim(),
                           correct_option: tbKey,
                         });
-                        if (res.ok) setShowTiebreakForm(false);
+                        if (res.ok) {
+                          setShowTiebreakForm(false);
+                          setTbBody('');
+                          setTbA('');
+                          setTbB('');
+                          setTbC('');
+                          setTbD('');
+                          setTbKey('A');
+                        }
                         return res;
                       }, 'Tiebreaker launched to tied teams.')
                     }
@@ -447,7 +652,12 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                 fullWidth
                 variant={config.paused ? 'safe' : 'primary'}
                 disabled={busy || !isRunningRound}
-                onClick={() => void runAction(() => rpc.adminSetPause(!config.paused))}
+                onClick={() =>
+                  void runAction(
+                    () => rpc.adminSetPause(!config.paused),
+                    config.paused ? 'Round resumed.' : 'Round paused.'
+                  )
+                }
                 className="min-h-[52px]"
               >
                 {config.paused ? 'RESUME FLOW' : 'PAUSE FLOW'}
@@ -461,7 +671,10 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                 variant="secondary"
                 disabled={busy}
                 onClick={() =>
-                  void runAction(() => rpc.adminOpenQuestion(nextQNo, config.current_question_no))
+                  void runAction(
+                    () => rpc.adminOpenQuestion(nextQNo, config.current_question_no),
+                    `Opened Q${nextQNo}.`
+                  )
                 }
               >
                 MANUAL NEXT: OPEN Q{nextQNo}
@@ -473,7 +686,7 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                 type="button"
                 variant="secondary"
                 disabled={busy || !canExtendOrEnd}
-                onClick={() => void runAction(() => rpc.adminExtend(15))}
+                onClick={() => void runAction(() => rpc.adminExtend(15), 'Added +15s.')}
               >
                 +15 s (ALL)
               </Button>
@@ -481,7 +694,7 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                 type="button"
                 variant="secondary"
                 disabled={busy || !canExtendOrEnd}
-                onClick={() => void runAction(() => rpc.adminExtend(30))}
+                onClick={() => void runAction(() => rpc.adminExtend(30), 'Added +30s.')}
               >
                 +30 s (ALL)
               </Button>
@@ -498,6 +711,9 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                       title: 'END ROUND NOW?',
                       message:
                         'Ends the self-paced round immediately and marks unanswered questions as 0. Type END to confirm.',
+                      confirmLabel: 'END ROUND',
+                      submittingLabel: 'ENDING...',
+                      successMessage: 'Round ended.',
                       requireText: 'END',
                       danger: true,
                       action: () => rpc.adminEndRoundNow(),
@@ -517,6 +733,9 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                         title: 'END QUESTION NOW?',
                         message:
                           'Closes the current question immediately. Type END to confirm.',
+                        confirmLabel: 'END QUESTION',
+                        submittingLabel: 'CLOSING...',
+                        successMessage: 'Question closed.',
                         requireText: 'END',
                         danger: true,
                         action: () => rpc.adminEndQuestion(),
@@ -533,7 +752,11 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                       setConfirmState({
                         title: 'SKIP TO NEXT NOW?',
                         message:
-                          'Advances immediately to the next phase/question. Use only if the auto-flow stalled.',
+                          'Advances immediately to the next phase/question. Type SKIP to confirm.',
+                        confirmLabel: 'SKIP NOW',
+                        submittingLabel: 'SKIPPING...',
+                        successMessage: 'Skipped to next phase.',
+                        requireText: 'SKIP',
                         danger: true,
                         action: () => rpc.adminSkipToNext(),
                       })
@@ -636,13 +859,15 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                   }
                   className="w-full border border-[var(--border-hairline)] bg-[var(--bg-console)] px-2 py-1.5 text-xs disabled:opacity-50"
                 >
-                  <option value="speed">speed (500–1000)</option>
-                  <option value="flat">flat (10 pts)</option>
+                  <option value="speed">
+                    speed ({basePtsInput}–{basePtsInput + bonusMaxInput})
+                  </option>
+                  <option value="flat">flat ({basePtsInput} pts)</option>
                 </select>
               </label>
             </div>
             <p className="font-mono-tech text-[10px] text-[var(--accent-amber)]">
-              Speed example: 10 s = 917 pts, 40 s = 667 pts
+              Preview ({durationInput}s limit): 10s = {ex10} pts · 40s = {ex40} pts
             </p>
             <div className="grid grid-cols-3 gap-2 font-mono-tech text-[10px]">
               <label className="space-y-1">
@@ -679,39 +904,86 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
             </div>
             <Button
               type="button"
+              size="sm"
               fullWidth
               variant="secondary"
               disabled={busy}
               onClick={() =>
-                void runAction(() =>
-                  rpc.adminUpdateScoringAndMode({
-                    base_points: isLobbyStart ? basePtsInput : undefined,
-                    speed_bonus_max: isLobbyStart ? bonusMaxInput : undefined,
-                    round_window_minutes: windowMinInput,
-                  })
+                void runAction(
+                  () =>
+                    rpc.adminUpdateScoringAndMode({
+                      base_points: isLobbyStart ? basePtsInput : undefined,
+                      speed_bonus_max: isLobbyStart ? bonusMaxInput : undefined,
+                      round_window_minutes: windowMinInput,
+                    }),
+                  'Scoring & window saved.'
                 )
               }
-              className="min-h-[34px] py-1"
             >
               SAVE SCORING / WINDOW
             </Button>
-            <label className="flex items-center justify-between font-mono-tech text-xs cursor-pointer">
-              <span>SHOW LEADERBOARD DURING ROUND</span>
-              <input
-                type="checkbox"
-                checked={Boolean(config.show_leaderboard_during_round)}
-                onChange={(e) =>
-                  void runAction(() =>
-                    rpc.adminUpdateScoringAndMode({
-                      show_leaderboard_during_round: e.target.checked,
-                    })
-                  )
-                }
-                className="w-4 h-4 accent-[var(--accent-amber)]"
-              />
-            </label>
-            {!isSelfPaced && (
+
+            {isSelfPaced ? (
+              <label className="flex items-center justify-between font-mono-tech text-xs cursor-pointer">
+                <span>SHOW LEADERBOARD DURING ROUND</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(config.show_leaderboard_during_round)}
+                  onChange={(e) =>
+                    void runAction(() =>
+                      rpc.adminUpdateScoringAndMode({
+                        show_leaderboard_during_round: e.target.checked,
+                      })
+                    )
+                  }
+                  className="w-4 h-4 accent-[var(--accent-amber)]"
+                />
+              </label>
+            ) : (
               <>
+                <label className="flex items-center justify-between font-mono-tech text-xs cursor-pointer">
+                  <span>SHOW LEADERBOARD TO TEAMS</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(config.show_leaderboard_to_teams)}
+                    onChange={(e) =>
+                      void runAction(() =>
+                        rpc.adminSetOption({ show_leaderboard: e.target.checked })
+                      )
+                    }
+                    className="w-4 h-4 accent-[var(--accent-amber)]"
+                  />
+                </label>
+                <div className="grid grid-cols-2 gap-2 font-mono-tech text-[11px]">
+                  <label className="flex items-center justify-between cursor-pointer">
+                    <span>AUTO-ADVANCE</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(config.auto_advance)}
+                      onChange={(e) =>
+                        void runAction(() =>
+                          rpc.adminUpdateFlowSettings({ auto_advance: e.target.checked })
+                        )
+                      }
+                      className="w-4 h-4 accent-[var(--accent-amber)]"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between cursor-pointer">
+                    <span>EARLY CLOSE</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(config.early_close_when_all_locked)}
+                      onChange={(e) =>
+                        void runAction(() =>
+                          rpc.adminUpdateFlowSettings({
+                            early_close_when_all_locked: e.target.checked,
+                          })
+                        )
+                      }
+                      className="w-4 h-4 accent-[var(--accent-amber)]"
+                    />
+                  </label>
+                </div>
                 <div className="grid grid-cols-3 gap-2 pt-1 font-mono-tech text-[10px]">
                   <label className="space-y-1">
                     <span className="text-[var(--text-muted)]">REVEAL</span>
@@ -749,24 +1021,27 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                 </div>
                 <Button
                   type="button"
+                  size="sm"
                   fullWidth
                   variant="secondary"
                   disabled={busy}
                   onClick={() =>
-                    void runAction(() =>
-                      rpc.adminUpdateFlowSettings({
-                        reveal_seconds: revealInput,
-                        gap_seconds: gapInput,
-                        min_open_seconds: minOpenInput,
-                      })
+                    void runAction(
+                      () =>
+                        rpc.adminUpdateFlowSettings({
+                          reveal_seconds: revealInput,
+                          gap_seconds: gapInput,
+                          min_open_seconds: minOpenInput,
+                        }),
+                      'Synced timings updated.'
                     )
                   }
-                  className="min-h-[34px] py-1"
                 >
                   SAVE SYNCED TIMINGS
                 </Button>
               </>
             )}
+
             <div className="flex items-center justify-between gap-2 font-mono-tech text-xs pt-1 border-t border-[var(--border-hairline)]">
               <span>DURATION / ELIM</span>
               <div className="flex gap-1.5">
@@ -788,14 +1063,19 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                 />
                 <Button
                   type="button"
+                  size="sm"
                   variant="secondary"
                   disabled={busy}
                   onClick={() =>
-                    void runAction(() =>
-                      rpc.adminSetOption({ duration_s: durationInput, eliminate_count: elimInput })
+                    void runAction(
+                      () =>
+                        rpc.adminSetOption({
+                          duration_s: durationInput,
+                          eliminate_count: elimInput,
+                        }),
+                      'Duration & eliminate count saved.'
                     )
                   }
-                  className="min-h-[34px] py-1 px-2.5"
                 >
                   SAVE
                 </Button>
@@ -849,35 +1129,71 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
         >
           <div className="space-y-3">
             <Table headers={['RANK', 'TEAM', 'PTS', 'STATUS']} maxHeightClass="max-h-64">
-              {sortedLeaderboard.map((t) => (
-                <tr key={t.id}>
-                  <td className="px-3 py-2 font-bold text-[var(--accent-amber)]">
-                    #{t.rank ?? '-'}
-                  </td>
-                  <td className="px-3 py-2 font-bold">{t.team_name}</td>
-                  <td className="px-3 py-2 tabular-nums">{t.points}</td>
-                  <td className="px-3 py-2">
-                    <Badge tone={t.online ? 'green' : 'neutral'}>
-                      {t.online ? 'ONLINE' : 'OFFLINE'}
-                    </Badge>
+              {sortedLeaderboard.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={4}
+                    className="px-4 py-6 text-center font-mono-tech text-xs text-[var(--text-muted)]"
+                  >
+                    No active non-test teams registered yet.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                sortedLeaderboard.map((t) => (
+                  <tr key={t.id}>
+                    <td className="px-3 py-2 font-bold text-[var(--accent-amber)]">
+                      #{t.rank ?? '-'}
+                    </td>
+                    <td className="px-3 py-2 font-bold">{t.team_name}</td>
+                    <td className="px-3 py-2 tabular-nums">{t.points}</td>
+                    <td className="px-3 py-2">
+                      <Badge tone={t.online ? 'green' : 'neutral'}>
+                        {t.online ? 'ONLINE' : 'OFFLINE'}
+                      </Badge>
+                    </td>
+                  </tr>
+                ))
+              )}
             </Table>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-              <Button type="button" variant="secondary" onClick={() => void handleExportLeaderboard()}>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => void handleExportLeaderboard()}
+              >
                 CSV: BOARD
               </Button>
-              <Button type="button" variant="secondary" onClick={() => void handleExportAnswers()}>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => void handleExportAnswers()}
+              >
                 CSV: ANSWERS
               </Button>
-              <Button type="button" variant="secondary" onClick={() => void handleExportLog()}>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => void handleExportLog()}
+              >
                 CSV: LOG
               </Button>
-              <Button type="button" variant="secondary" onClick={() => handleExportQualified()}>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => handleExportQualified()}
+              >
                 CSV: QUALIFIED
               </Button>
-              <Button type="button" variant="secondary" onClick={() => void handleBackupEverything()}>
+              <Button
+                type="button"
+                variant="secondary"
+                disabled={busy}
+                onClick={() => void handleBackupEverything()}
+              >
                 JSON: BACKUP
               </Button>
               <Button type="button" variant="secondary" onClick={() => handlePrintFinalSheet()}>
@@ -921,6 +1237,9 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                 setConfirmState({
                   title: 'FINISH QUIZ?',
                   message: `Finalizes scores and marks bottom ${config.eliminate_count} active teams as eliminated. Type END to confirm.`,
+                  confirmLabel: 'FINISH QUIZ',
+                  submittingLabel: 'FINALIZING...',
+                  successMessage: 'Quiz finished and ranks locked.',
                   requireText: 'END',
                   danger: true,
                   action: () => rpc.adminFinish(),
@@ -938,7 +1257,12 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                 setConfirmState({
                   title: 'REVEAL ELIMINATIONS?',
                   message:
-                    'All teams and the projector screen will immediately see who advances and who is eliminated.',
+                    'All teams and the projector screen will immediately see who advances and who is eliminated. Type REVEAL to confirm.',
+                  confirmLabel: 'REVEAL ELIMINATIONS',
+                  submittingLabel: 'REVEALING...',
+                  successMessage: 'Eliminations revealed to teams & projector.',
+                  requireText: 'REVEAL',
+                  danger: true,
                   action: () => rpc.adminRevealFinal(),
                 })
               }
@@ -978,7 +1302,7 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                 setConfirmState({
                   title: 'PURGE ALL EVENT DATA (POST-EVENT)',
                   message:
-                    'Permanently deletes ALL answers, progress, snapshots, adjustments, announcements, client errors, and non-staff logs. Type PURGE to confirm.',
+                    'Permanently deletes ALL answers, progress, snapshots, adjustments, announcements, client errors, teams, and logs. Type PURGE to confirm.',
                   confirmLabel: 'PURGE DATA',
                   submittingLabel: 'PURGING...',
                   successMessage: 'Event data purged.',

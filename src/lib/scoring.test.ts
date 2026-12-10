@@ -26,9 +26,12 @@ describe('speed-based scoring formula', () => {
     expect(calculateSpeedPoints({ ...base, isVoid: true, responseMs: 5000 })).toBe(0);
   });
 
-  it('returns 10 in flat mode', () => {
+  it('returns basePoints in flat mode', () => {
     expect(
       calculateSpeedPoints({ ...base, scoringMode: 'flat', responseMs: 40_000 })
+    ).toBe(500);
+    expect(
+      calculateSpeedPoints({ ...base, scoringMode: 'flat', basePoints: 10, responseMs: 40_000 })
     ).toBe(10);
   });
 });

@@ -15,8 +15,9 @@ interface UseAutoAdvanceDriverOptions {
 }
 
 /**
- * Client-side driver for automatic question flow.
+ * Client-side driver for automatic question flow (SYNCED mode only).
  * Calls advance_event() with 0-700ms jitter when a phase deadline passes or all active teams lock.
+ * Keeps scheduling until the server transitions phase, so min_open_seconds never stalls the flow.
  */
 export function useAutoAdvanceDriver({
   enabled,
@@ -30,7 +31,7 @@ export function useAutoAdvanceDriver({
 }: UseAutoAdvanceDriverOptions): void {
   const onAdvancedRef = useRef(onAdvanced);
   onAdvancedRef.current = onAdvanced;
-  const firedKeyRef = useRef<string>('');
+  const transitionedKeyRef = useRef<string>('');
 
   useEffect(() => {
     if (!enabled || paused || !flowPhase || flowPhase === 'lobby' || flowPhase === 'finished') {
@@ -40,50 +41,62 @@ export function useAutoAdvanceDriver({
     const deadline = flowPhase === 'open' ? questionEndsAt : phaseEndsAt;
     if (!deadline) return;
 
-    let cancelled = false;
-    let timerId: number | null = null;
+    const phaseKey = `${flowPhase}:${questionNo}:${deadline}`;
+    if (transitionedKeyRef.current === phaseKey) return;
 
-    const triggerAdvance = async (attempt = 0) => {
-      if (cancelled) return;
+    let cancelled = false;
+    const timers: number[] = [];
+
+    const clearAll = () => {
+      for (const id of timers) window.clearTimeout(id);
+      timers.length = 0;
+    };
+
+    const triggerAdvance = async (attempt = 0, allowEarlyRetry = false) => {
+      if (cancelled || transitionedKeyRef.current === phaseKey) return;
       try {
-        await rpc.advanceEvent();
-        if (!cancelled) {
+        const res = await rpc.advanceEvent();
+        if (cancelled) return;
+        const transitioned =
+          res.flow_phase !== flowPhase || res.current_question_no !== questionNo;
+        if (transitioned) {
+          transitionedKeyRef.current = phaseKey;
+          onAdvancedRef.current();
+          return;
+        }
+        // Server refused transition because min_open_seconds or clock hasn't elapsed yet.
+        // Schedule a calm re-check if early-locked so we don't stall waiting the full question timer.
+        if (allowEarlyRetry && sharedServerClock.getRemainingMs(deadline) > 1500) {
+          const retryMs = 2000 + Math.floor(Math.random() * 600);
+          timers.push(window.setTimeout(() => void triggerAdvance(0, true), retryMs));
+        } else {
           onAdvancedRef.current();
         }
       } catch {
         if (!cancelled && attempt < 4) {
           const delay = Math.min(3000, 400 * Math.pow(2, attempt) + Math.floor(Math.random() * 250));
-          timerId = window.setTimeout(() => void triggerAdvance(attempt + 1), delay);
+          timers.push(window.setTimeout(() => void triggerAdvance(attempt + 1, allowEarlyRetry), delay));
         }
       }
     };
 
     const remMs = sharedServerClock.getRemainingMs(deadline);
-    const key = `${flowPhase}:${questionNo}:${deadline}:${allActiveLocked ? '1' : '0'}`;
     const jitter = Math.floor(Math.random() * 700);
 
-    if (allActiveLocked && flowPhase === 'open') {
-      if (firedKeyRef.current !== key) {
-        firedKeyRef.current = key;
-        timerId = window.setTimeout(() => void triggerAdvance(0), jitter);
-      }
-    } else if (remMs <= 0) {
-      if (firedKeyRef.current !== key) {
-        firedKeyRef.current = key;
-        timerId = window.setTimeout(() => void triggerAdvance(0), jitter);
-      }
-    } else {
-      timerId = window.setTimeout(() => {
-        if (!cancelled) {
-          firedKeyRef.current = key;
-          void triggerAdvance(0);
-        }
-      }, remMs + jitter);
+    // Always schedule the hard deadline timer so even if early retry stops or errors, deadline closes the phase.
+    if (remMs > 0) {
+      timers.push(window.setTimeout(() => void triggerAdvance(0, false), remMs + jitter));
+    }
+
+    if (remMs <= 0) {
+      timers.push(window.setTimeout(() => void triggerAdvance(0, false), jitter));
+    } else if (allActiveLocked && flowPhase === 'open') {
+      timers.push(window.setTimeout(() => void triggerAdvance(0, true), jitter));
     }
 
     return () => {
       cancelled = true;
-      if (timerId !== null) window.clearTimeout(timerId);
+      clearAll();
     };
   }, [allActiveLocked, enabled, flowPhase, paused, phaseEndsAt, questionEndsAt, questionNo]);
 }

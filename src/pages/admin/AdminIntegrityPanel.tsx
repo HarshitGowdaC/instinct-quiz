@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Badge, Button, Panel, Table } from '../../components/ui';
 import { rpc } from '../../lib/rpc';
 import type { AdminTeamRow, EventLogRow, OptionLetter } from '../../lib/types';
@@ -23,6 +23,7 @@ export function AdminIntegrityPanel({
   busy,
   onRunAction,
 }: AdminIntegrityPanelProps) {
+  const activeTeams = teams.filter((t) => t.status === 'active');
   const [announceText, setAnnounceText] = useState('');
   const [voidQno, setVoidQno] = useState(1);
   const [voidMode, setVoidMode] = useState<'none' | 'exclude' | 'award_all'>('exclude');
@@ -30,11 +31,17 @@ export function AdminIntegrityPanel({
   const [altQno, setAltQno] = useState(1);
   const [altOption, setAltOption] = useState<OptionLetter>('A');
   const [altReason, setAltReason] = useState('');
-  const [adjTeamId, setAdjTeamId] = useState(teams[0]?.id ?? '');
+  const [adjTeamId, setAdjTeamId] = useState(activeTeams[0]?.id ?? '');
   const [adjDelta, setAdjDelta] = useState(0);
   const [adjReason, setAdjReason] = useState('');
 
-  const activeTeams = teams.filter((t) => t.status === 'active');
+  useEffect(() => {
+    if (!adjTeamId && activeTeams[0]?.id) {
+      setAdjTeamId(activeTeams[0].id);
+    }
+  }, [activeTeams, adjTeamId]);
+
+  const effectiveTeamId = adjTeamId || activeTeams[0]?.id || '';
 
   return (
     <div className="space-y-4">
@@ -123,15 +130,16 @@ export function AdminIntegrityPanel({
               </select>
               <Button
                 type="button"
+                size="sm"
                 variant="secondary"
                 disabled={busy || !voidReason.trim()}
                 onClick={() =>
-                  void onRunAction(
-                    () => rpc.adminVoidQuestion(voidQno, voidMode, voidReason.trim()),
-                    `Question ${voidQno} updated (${voidMode}).`
-                  )
+                  void onRunAction(async () => {
+                    const res = await rpc.adminVoidQuestion(voidQno, voidMode, voidReason.trim());
+                    if (res.ok) setVoidReason('');
+                    return res;
+                  }, `Question ${voidQno} updated (${voidMode}).`)
                 }
-                className="!min-h-[34px] !py-1"
               >
                 APPLY VOID
               </Button>
@@ -166,15 +174,20 @@ export function AdminIntegrityPanel({
               </select>
               <Button
                 type="button"
+                size="sm"
                 variant="secondary"
                 disabled={busy || !altReason.trim()}
                 onClick={() =>
-                  void onRunAction(
-                    () => rpc.adminAddAcceptedAnswer(altQno, altOption, altReason.trim()),
-                    `Added accepted answer ${altOption} for Q${altQno}.`
-                  )
+                  void onRunAction(async () => {
+                    const res = await rpc.adminAddAcceptedAnswer(
+                      altQno,
+                      altOption,
+                      altReason.trim()
+                    );
+                    if (res.ok) setAltReason('');
+                    return res;
+                  }, `Added accepted answer ${altOption} for Q${altQno}.`)
                 }
-                className="!min-h-[34px] !py-1"
               >
                 ADD KEY
               </Button>
@@ -189,7 +202,7 @@ export function AdminIntegrityPanel({
 
             <div className="border-t border-[var(--border-hairline)] pt-2.5 grid grid-cols-1 sm:grid-cols-4 gap-2 items-center">
               <select
-                value={adjTeamId || activeTeams[0]?.id || ''}
+                value={effectiveTeamId}
                 onChange={(e) => setAdjTeamId(e.target.value)}
                 className="sm:col-span-2 border border-[var(--border-hairline)] bg-[var(--bg-console)] px-2 py-1.5"
               >
@@ -208,20 +221,23 @@ export function AdminIntegrityPanel({
               />
               <Button
                 type="button"
+                size="sm"
                 variant="secondary"
-                disabled={busy || !(adjTeamId || activeTeams[0]?.id) || !adjReason.trim()}
+                disabled={busy || !effectiveTeamId || !adjReason.trim()}
                 onClick={() =>
-                  void onRunAction(
-                    () =>
-                      rpc.adminAdjustScore(
-                        adjTeamId || activeTeams[0].id,
-                        adjDelta,
-                        adjReason.trim()
-                      ),
-                    'Score adjustment applied.'
-                  )
+                  void onRunAction(async () => {
+                    const res = await rpc.adminAdjustScore(
+                      effectiveTeamId,
+                      adjDelta,
+                      adjReason.trim()
+                    );
+                    if (res.ok) {
+                      setAdjDelta(0);
+                      setAdjReason('');
+                    }
+                    return res;
+                  }, 'Score adjustment applied.')
                 }
-                className="!min-h-[34px] !py-1"
               >
                 ADJUST PTS
               </Button>

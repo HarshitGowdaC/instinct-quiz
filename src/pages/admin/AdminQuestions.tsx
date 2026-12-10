@@ -1,6 +1,7 @@
 import { useState, type ChangeEvent } from 'react';
 import { Badge, Button, Panel, Toast } from '../../components/ui';
 import { parseQuestionsCsv, type ParsedQuestionRow } from '../../lib/csv';
+import { formatRpcException } from '../../lib/errors';
 import { rpc } from '../../lib/rpc';
 
 interface AdminQuestionsProps {
@@ -50,6 +51,9 @@ export function AdminQuestions({
       } else {
         setMsg({ tone: 'red', text: `Import blocked: ${res.error}` });
       }
+    } catch (err) {
+      const f = formatRpcException(err, 'Failed to save questions.');
+      setMsg({ tone: 'red', text: f.detail ? `${f.message} (Details: ${f.detail})` : f.message });
     } finally {
       setBusy(false);
     }
@@ -101,9 +105,14 @@ export function AdminQuestions({
         <Panel
           label="VALIDATION PASSED — 15 ROWS READY"
           rightSlot={
-            <Button type="button" disabled={busy} onClick={() => void handleSave()}>
-              {busy ? 'SAVING...' : 'CONFIRM & SAVE'}
-            </Button>
+            <div className="flex gap-2">
+              <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => setPreview(null)}>
+                CANCEL
+              </Button>
+              <Button type="button" size="sm" disabled={busy} onClick={() => void handleSave()}>
+                {busy ? 'SAVING...' : 'CONFIRM & SAVE'}
+              </Button>
+            </div>
           }
         >
           <div className="divide-y divide-[var(--border-hairline)] max-h-96 overflow-y-auto text-xs font-mono-tech">

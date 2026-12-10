@@ -1,12 +1,14 @@
 import { useState, type FormEvent } from 'react';
 import { Button, Panel, Toast } from '../../components/ui';
+import { formatRpcException } from '../../lib/errors';
 import { isMockMode, supabase } from '../../lib/supabase';
 
 interface AdminLoginProps {
   onSuccess: () => void;
+  authError?: string | null;
 }
 
-export function AdminLogin({ onSuccess }: AdminLoginProps) {
+export function AdminLogin({ onSuccess, authError = null }: AdminLoginProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -41,12 +43,15 @@ export function AdminLogin({ onSuccess }: AdminLoginProps) {
       }
 
       onSuccess();
-    } catch {
-      setError('Failed to sign in.');
+    } catch (err) {
+      const f = formatRpcException(err, 'Failed to sign in.');
+      setError(f.detail ? `${f.message} (Details: ${f.detail})` : f.message);
     } finally {
       setLoading(false);
     }
   };
+
+  const displayError = error || authError;
 
   return (
     <div className="max-w-md mx-auto">
@@ -71,7 +76,7 @@ export function AdminLogin({ onSuccess }: AdminLoginProps) {
                     htmlFor="admin-email"
                     className="block font-mono-tech text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1"
                   >
-                    ADMIN EMAIL
+                    ADMIN / VOLUNTEER EMAIL
                   </label>
                   <input
                     id="admin-email"
@@ -101,7 +106,7 @@ export function AdminLogin({ onSuccess }: AdminLoginProps) {
               </>
             )}
 
-            {error && <Toast tone="red" message={error} />}
+            {displayError && <Toast tone="red" message={displayError} />}
 
             <Button type="submit" fullWidth disabled={loading} className="min-h-[52px]">
               {loading ? 'VERIFYING...' : 'SIGN IN'}

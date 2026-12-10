@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { EmergencyShell } from '../../components/EmergencyShell';
 import { Badge, Button, Panel, Toast } from '../../components/ui';
+import { formatRpcException, formatTeamError, type FormattedError } from '../../lib/errors';
 import { rpc } from '../../lib/rpc';
 import { isMockMode, supabase } from '../../lib/supabase';
 import { sharedServerClock } from '../../lib/time';
@@ -36,14 +37,28 @@ export function TeamApp() {
   });
   const [sessionReplaced, setSessionReplaced] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
-  const [loadError, setLoadError] = useState(false);
+  const [loadError, setLoadError] = useState<FormattedError | null>(null);
+  const [retrying, setRetrying] = useState(false);
   const [showRules, setShowRules] = useState(false);
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [state, setState] = useState<TeamStateResponse | null>(null);
   const [questionData, setQuestionData] = useState<CurrentQuestionResponse | null>(null);
+  const [questionError, setQuestionError] = useState<FormattedError | null>(null);
   const [leaderboard, setLeaderboard] = useState<LeaderboardResponse | null>(null);
+  const [tiebreakBusy, setTiebreakBusy] = useState(false);
+  const [tiebreakLockedOpt, setTiebreakLockedOpt] = useState<OptionLetter | null>(null);
+  const [tiebreakError, setTiebreakError] = useState<string | null>(null);
+
+  const stateRef = useRef<TeamStateResponse | null>(null);
+  stateRef.current = state;
   const lastFetchedQKey = useRef<string>('');
   const hiddenSinceRef = useRef<number | null>(null);
+  const fetchTimersRef = useRef<number[]>([]);
+
+  const clearScheduledQuestionFetches = useCallback(() => {
+    for (const id of fetchTimersRef.current) window.clearTimeout(id);
+    fetchTimersRef.current = [];
+  }, []);
 
   const isPollingPaused = () =>
     document.visibilityState === 'hidden' &&
@@ -52,17 +67,25 @@ export function TeamApp() {
 
   useEffect(() => {
     document.title = 'THE INSTINCT // TEAM TERMINAL';
-  }, []);
+    return () => clearScheduledQuestionFetches();
+  }, [clearScheduledQuestionFetches]);
 
   const handleSessionReplaced = useCallback(() => {
+    clearScheduledQuestionFetches();
+    lastFetchedQKey.current = '';
     setSessionReplaced(true);
+    setState(null);
+    setQuestionData(null);
+    setQuestionError(null);
+    setLeaderboard(null);
+    setLoadError(null);
     try {
       localStorage.removeItem(TOKEN_KEY);
     } catch {
       // ignore
     }
     setToken(null);
-  }, []);
+  }, [clearScheduledQuestionFetches]);
 
   const fetchState = useCallback(async () => {
     if (!token) return;
@@ -71,19 +94,32 @@ export function TeamApp() {
       const res = await rpc.getState(token);
       setLatencyMs(Math.round(performance.now() - t0));
       setReconnecting(false);
-      setLoadError(false);
+      setLoadError(null);
       if (!res.ok) {
         if (res.error === 'SESSION_REPLACED') {
           handleSessionReplaced();
+        } else {
+          setLoadError(formatTeamError(res.error, false));
         }
         return;
       }
+
       setState(res);
 
-      if (res.phase === 'lobby') {
+      if (
+        (res.phase === 'lobby' && !res.practice_active) ||
+        (res.flow_mode === 'self_paced' && res.team_status !== 'in_progress')
+      ) {
         lastFetchedQKey.current = '';
         setQuestionData(null);
+        setQuestionError(null);
+      }
+      if (res.phase === 'lobby') {
         setLeaderboard(null);
+      }
+      if (!res.in_tiebreak) {
+        setTiebreakLockedOpt(null);
+        setTiebreakError(null);
       }
 
       const qKey =
@@ -92,62 +128,86 @@ export function TeamApp() {
           : res.flow_mode === 'self_paced'
           ? `sp:${res.team_status}:${res.team_index}:${res.question_started_at ?? ''}`
           : `${res.phase}:${res.current_question_no}`;
-      if (
-        ((res.practice_active && res.phase === 'lobby') ||
-          (res.flow_mode === 'self_paced' && res.team_status === 'in_progress' && res.phase === 'open') ||
-          (res.flow_mode !== 'self_paced' && (res.phase === 'open' || res.phase === 'closed'))) &&
-        lastFetchedQKey.current !== qKey
-      ) {
+
+      const needsQuestion =
+        (res.practice_active && res.phase === 'lobby') ||
+        (res.flow_mode === 'self_paced' &&
+          res.team_status === 'in_progress' &&
+          res.phase === 'open' &&
+          !res.paused) ||
+        (res.flow_mode !== 'self_paced' && (res.phase === 'open' || res.phase === 'closed'));
+
+      if (needsQuestion && lastFetchedQKey.current !== qKey) {
         lastFetchedQKey.current = qKey;
+        clearScheduledQuestionFetches();
+        // Clear previous question payload immediately so old question/lock never flashes on next Q
+        setQuestionData(null);
+        setQuestionError(null);
+
         const jitter =
           res.flow_mode === 'self_paced'
             ? 0
             : res.phase === 'open'
             ? Math.floor(Math.random() * 400)
             : 0;
-        window.setTimeout(async () => {
+
+        const qTimer = window.setTimeout(async () => {
           try {
             const qRes = await rpc.getCurrentQuestion(token);
             if (qRes.ok) {
               setQuestionData(qRes);
+              setQuestionError(null);
               if (qRes.in_transition && qRes.next_starts_at) {
                 const waitMs = Math.max(
                   150,
                   sharedServerClock.getRemainingMs(qRes.next_starts_at) + 60
                 );
-                window.setTimeout(() => {
+                const tNext = window.setTimeout(() => {
                   lastFetchedQKey.current = '';
                   void fetchState();
                 }, Math.min(waitMs, 5000));
+                fetchTimersRef.current.push(tNext);
               }
             } else if (qRes.error === 'SESSION_REPLACED') {
               handleSessionReplaced();
+            } else if (qRes.error !== 'PAUSED') {
+              lastFetchedQKey.current = '';
+              setQuestionError(formatTeamError(qRes.error, false));
             }
-          } catch {
+          } catch (err) {
             lastFetchedQKey.current = '';
+            setQuestionError(formatRpcException(err, 'Failed to load scenario.'));
           }
         }, jitter);
+        fetchTimersRef.current.push(qTimer);
       }
 
       const shouldFetchLb =
         (res.flow_mode === 'self_paced' &&
-          (res.phase === 'finished' || res.show_leaderboard_during_round)) ||
+          ((res.phase === 'finished' && (res.results_open || res.final_revealed)) ||
+            (res.phase !== 'finished' && res.show_leaderboard_during_round))) ||
         (res.flow_mode !== 'self_paced' &&
-          res.phase === 'closed' &&
-          res.show_leaderboard_to_teams);
+          ((res.phase === 'closed' && res.show_leaderboard_to_teams) || res.final_revealed));
+
       if (shouldFetchLb) {
         try {
           const lbRes = await rpc.getLeaderboard(token);
-          if (lbRes.ok) setLeaderboard(lbRes);
+          if (lbRes.ok) {
+            setLeaderboard(lbRes);
+          } else if (lbRes.error === 'SESSION_REPLACED') {
+            handleSessionReplaced();
+          }
         } catch {
-          // ignore transient error
+          // keep previous leaderboard while background poll retries
         }
       }
-    } catch {
+    } catch (err) {
       setReconnecting(true);
-      if (!state) setLoadError(true);
+      if (!stateRef.current) {
+        setLoadError(formatRpcException(err, 'Could not reach mission control.'));
+      }
     }
-  }, [handleSessionReplaced, state, token]);
+  }, [clearScheduledQuestionFetches, handleSessionReplaced, token]);
 
   useEffect(() => {
     if (!token) return;
@@ -155,11 +215,9 @@ export function TeamApp() {
 
     let timer: number;
     const scheduleNext = () => {
-      const jitter = 2000 + Math.floor(Math.random() * 1000);
+      const jitter = 3000 + Math.floor(Math.random() * 2000); // 4s +/- 1s fallback
       timer = window.setTimeout(() => {
-        const rem = sharedServerClock.getRemainingMs(state?.question_ends_at);
-        const inLast5s = state?.phase === 'open' && rem > 0 && rem <= 5000;
-        if (!inLast5s && !isPollingPaused()) {
+        if (!isPollingPaused()) {
           void fetchState();
         }
         scheduleNext();
@@ -168,7 +226,7 @@ export function TeamApp() {
     scheduleNext();
 
     return () => window.clearTimeout(timer);
-  }, [fetchState, state?.phase, state?.question_ends_at, token]);
+  }, [fetchState, token]);
 
   useEffect(() => {
     if (!token || isMockMode || !supabase) return;
@@ -235,16 +293,29 @@ export function TeamApp() {
 
   useEffect(() => {
     if (!token || !('wakeLock' in navigator)) return;
+    let cancelled = false;
     let wakeLock: WakeLockSentinel | null = null;
     const acquire = async () => {
+      if (document.visibilityState !== 'visible') return;
       try {
-        wakeLock = await navigator.wakeLock.request('screen');
+        const sentinel = await navigator.wakeLock.request('screen');
+        if (cancelled) {
+          void sentinel.release().catch(() => undefined);
+        } else {
+          wakeLock = sentinel;
+        }
       } catch {
         // ignore unsupported
       }
     };
+    const onVis = () => {
+      if (document.visibilityState === 'visible') void acquire();
+    };
     void acquire();
+    document.addEventListener('visibilitychange', onVis);
     return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVis);
       void wakeLock?.release().catch(() => undefined);
     };
   }, [token]);
@@ -255,7 +326,9 @@ export function TeamApp() {
     } catch {
       // ignore
     }
+    clearScheduledQuestionFetches();
     setSessionReplaced(false);
+    setLoadError(null);
     lastFetchedQKey.current = '';
     setToken(session.session_token);
   };
@@ -271,7 +344,7 @@ export function TeamApp() {
           }
         : prev
     );
-    if (state?.flow_mode === 'self_paced') {
+    if (stateRef.current?.flow_mode === 'self_paced') {
       lastFetchedQKey.current = '';
       void fetchState();
     }
@@ -288,6 +361,27 @@ export function TeamApp() {
     onAdvanced: () => void fetchState(),
   });
 
+  const handleTiebreakSubmit = async (opt: OptionLetter) => {
+    if (!token || tiebreakBusy || tiebreakLockedOpt) return;
+    setTiebreakBusy(true);
+    setTiebreakError(null);
+    try {
+      const res = await rpc.submitTiebreakAnswer(token, opt);
+      if (res.ok) {
+        setTiebreakLockedOpt(opt);
+        void fetchState();
+      } else if (res.error === 'SESSION_REPLACED') {
+        handleSessionReplaced();
+      } else {
+        setTiebreakError(formatTeamError(res.error, false).message);
+      }
+    } catch (err) {
+      setTiebreakError(formatRpcException(err, 'Failed to lock tiebreaker answer.').message);
+    } finally {
+      setTiebreakBusy(false);
+    }
+  };
+
   const rightBadge = state?.team_name ? (
     <Badge tone="amber">
       {state.team_name}
@@ -296,6 +390,15 @@ export function TeamApp() {
         : ''}
     </Badge>
   ) : undefined;
+
+  const syncedLockedOpt =
+    state?.flow_mode !== 'self_paced' && state?.phase === 'open'
+      ? state.locked_option ??
+        (questionData?.question?.question_no === state.current_question_no
+          ? questionData?.my_selected_option
+          : null) ??
+        null
+      : null;
 
   return (
     <EmergencyShell rightBadge={rightBadge} reconnecting={reconnecting}>
@@ -309,16 +412,31 @@ export function TeamApp() {
       ) : !token ? (
         <LoginScreen onSuccess={handleLoginSuccess} />
       ) : showRules ? (
-        <RulesScreen onClose={() => setShowRules(false)} />
+        <RulesScreen
+          durationS={state?.question_duration_s ?? 60}
+          scoringMode={state?.scoring_mode ?? 'speed'}
+          basePoints={state?.base_points ?? 500}
+          speedBonusMax={state?.speed_bonus_max ?? 500}
+          onClose={() => setShowRules(false)}
+        />
       ) : !state ? (
         loadError ? (
           <Panel label="CONNECTION ERROR">
             <div className="space-y-4 text-center py-4">
-              <p className="text-sm text-[var(--text-muted)]">
-                Could not reach mission control. Check your Wi-Fi and try again.
+              <p className="text-sm text-[var(--accent-red)] font-bold">
+                {loadError.message}
+                {loadError.detail ? ` (Details: ${loadError.detail})` : ''}
               </p>
-              <Button type="button" fullWidth onClick={() => void fetchState()}>
-                RETRY
+              <Button
+                type="button"
+                fullWidth
+                disabled={retrying}
+                onClick={() => {
+                  setRetrying(true);
+                  void fetchState().finally(() => setRetrying(false));
+                }}
+              >
+                {retrying ? 'RETRYING...' : 'RETRY'}
               </Button>
             </div>
           </Panel>
@@ -330,14 +448,37 @@ export function TeamApp() {
             </div>
           </Panel>
         )
-      ) : state.practice_active && state.phase === 'lobby' && questionData?.question ? (
-        <PracticeScreen token={token} question={questionData.question} />
+      ) : state.practice_active && state.phase === 'lobby' ? (
+        questionData?.question ? (
+          <PracticeScreen
+            token={token}
+            question={questionData.question}
+            onSessionReplaced={handleSessionReplaced}
+          />
+        ) : (
+          <Panel label="LOADING PRACTICE DRILL">
+            <div className="py-8 space-y-3 animate-pulse">
+              <div className="h-4 bg-[var(--bg-elevated)] w-3/4 mx-auto" />
+              <div className="h-4 bg-[var(--bg-elevated)] w-1/2 mx-auto" />
+            </div>
+          </Panel>
+        )
       ) : state.in_tiebreak && state.tiebreak_question ? (
-        <Panel label="TIEBREAKER SCENARIO">
+        <Panel
+          label="TIEBREAKER SCENARIO"
+          rightSlot={
+            tiebreakLockedOpt ? (
+              <Badge tone="green">LOCKED: {tiebreakLockedOpt}</Badge>
+            ) : (
+              <Badge tone="red">SUDDEN DEATH</Badge>
+            )
+          }
+        >
           <div className="space-y-4">
             <p className="font-sans-body text-[18px] font-semibold">
               {state.tiebreak_question.body}
             </p>
+            {tiebreakError && <Toast tone="red" message={tiebreakError} />}
             <div className="grid grid-cols-1 gap-2">
               {(['A', 'B', 'C', 'D'] as const).map((opt) => {
                 const field = `option_${opt.toLowerCase()}` as keyof typeof state.tiebreak_question;
@@ -345,16 +486,18 @@ export function TeamApp() {
                   <Button
                     key={opt}
                     type="button"
-                    variant="secondary"
-                    onClick={() =>
-                      void rpc.submitTiebreakAnswer(token, opt).then(() => void fetchState())
-                    }
+                    variant={tiebreakLockedOpt === opt ? 'safe' : 'secondary'}
+                    disabled={tiebreakBusy || tiebreakLockedOpt !== null}
+                    onClick={() => void handleTiebreakSubmit(opt)}
                   >
                     {opt}. {String(state.tiebreak_question?.[field])}
                   </Button>
                 );
               })}
             </div>
+            {tiebreakLockedOpt && (
+              <Toast tone="green" message="Tiebreaker answer locked. Stand by for host decision." />
+            )}
           </div>
         </Panel>
       ) : state.flow_mode === 'self_paced' ? (
@@ -382,11 +525,13 @@ export function TeamApp() {
             leaderboardTop={leaderboard?.top ?? []}
             leaderboardMine={leaderboard?.mine ?? null}
             teamId={state.team_id}
+            onSessionReplaced={handleSessionReplaced}
           />
         ) : state.team_status === 'not_started' ? (
           <BeginMissionScreen
             token={token}
             teamName={state.team_name || 'TEAM'}
+            durationS={state.question_duration_s ?? 60}
             basePoints={state.base_points ?? 500}
             speedBonusMax={state.speed_bonus_max ?? 500}
             scoringMode={state.scoring_mode ?? 'speed'}
@@ -395,7 +540,17 @@ export function TeamApp() {
               lastFetchedQKey.current = '';
               void fetchState();
             }}
+            onSessionReplaced={handleSessionReplaced}
           />
+        ) : state.paused && !questionData?.question ? (
+          <Panel label={`SCENARIO PAUSED // Q${state.team_index ?? 1} OF 15`}>
+            <div className="py-8 text-center space-y-3">
+              <Badge tone="amber">PAUSED BY HOST</Badge>
+              <p className="font-sans-body text-base text-[var(--text-primary)]">
+                The quiz is paused by the host. Your timer is frozen — stand by.
+              </p>
+            </div>
+          </Panel>
         ) : questionData?.in_transition ? (
           <Panel label="NEXT SCENARIO">
             <div className="py-10 text-center space-y-2">
@@ -407,8 +562,29 @@ export function TeamApp() {
               </p>
             </div>
           </Panel>
+        ) : questionError && !questionData?.question ? (
+          <Panel label="SCENARIO LOAD ERROR">
+            <div className="space-y-4 text-center py-4">
+              <p className="text-sm text-[var(--accent-red)] font-bold">
+                {questionError.message}
+                {questionError.detail ? ` (Details: ${questionError.detail})` : ''}
+              </p>
+              <Button
+                type="button"
+                fullWidth
+                onClick={() => {
+                  lastFetchedQKey.current = '';
+                  setQuestionError(null);
+                  void fetchState();
+                }}
+              >
+                RETRY SCENARIO
+              </Button>
+            </div>
+          </Panel>
         ) : (
           <QuestionScreen
+            key={`sp:${state.team_index ?? 0}`}
             token={token}
             teamName={state.team_name || 'TEAM'}
             flowMode="self_paced"
@@ -422,6 +598,7 @@ export function TeamApp() {
             connected={!reconnecting}
             latencyMs={latencyMs}
             paused={Boolean(state.paused)}
+            pausedRemainingMs={state.paused_remaining_ms}
             onLocked={handleLocked}
             onSessionReplaced={handleSessionReplaced}
           />
@@ -431,6 +608,7 @@ export function TeamApp() {
           currentQuestionNo={state.current_question_no ?? 0}
           phaseEndsAt={state.phase_ends_at}
           paused={Boolean(state.paused)}
+          pausedRemainingMs={state.paused_remaining_ms}
         />
       ) : state.phase === 'lobby' ? (
         <LobbyScreen
@@ -441,29 +619,74 @@ export function TeamApp() {
           onOpenRules={() => setShowRules(true)}
         />
       ) : state.phase === 'open' ? (
-        <QuestionScreen
-          token={token}
-          teamName={state.team_name || 'TEAM'}
-          question={questionData?.question ?? null}
-          endsAt={state.question_ends_at}
-          durationS={state.question_duration_s ?? 60}
-          graceMs={state.grace_ms ?? 1500}
-          autoLockOnTimeout={Boolean(state.auto_lock_on_timeout)}
-          serverLockedOption={state.locked_option ?? questionData?.my_selected_option ?? null}
-          connected={!reconnecting}
-          paused={Boolean(state.paused)}
-          teamsLocked={state.teams_locked ?? 0}
-          activeTeamsCount={state.active_teams_count ?? state.teams_joined ?? 0}
-          onLocked={handleLocked}
-          onSessionReplaced={handleSessionReplaced}
-        />
+        questionError && !questionData?.question ? (
+          <Panel label="SCENARIO LOAD ERROR">
+            <div className="space-y-4 text-center py-4">
+              <p className="text-sm text-[var(--accent-red)] font-bold">
+                {questionError.message}
+                {questionError.detail ? ` (Details: ${questionError.detail})` : ''}
+              </p>
+              <Button
+                type="button"
+                fullWidth
+                onClick={() => {
+                  lastFetchedQKey.current = '';
+                  setQuestionError(null);
+                  void fetchState();
+                }}
+              >
+                RETRY SCENARIO
+              </Button>
+            </div>
+          </Panel>
+        ) : (
+          <QuestionScreen
+            key={`sync:${state.current_question_no ?? 0}`}
+            token={token}
+            teamName={state.team_name || 'TEAM'}
+            question={questionData?.question ?? null}
+            endsAt={state.question_ends_at}
+            durationS={state.question_duration_s ?? 60}
+            graceMs={state.grace_ms ?? 1500}
+            autoLockOnTimeout={Boolean(state.auto_lock_on_timeout)}
+            serverLockedOption={syncedLockedOpt}
+            connected={!reconnecting}
+            latencyMs={latencyMs}
+            paused={Boolean(state.paused)}
+            pausedRemainingMs={state.paused_remaining_ms}
+            teamsLocked={state.teams_locked ?? 0}
+            activeTeamsCount={state.active_teams_count ?? state.teams_joined ?? 0}
+            onLocked={handleLocked}
+            onSessionReplaced={handleSessionReplaced}
+          />
+        )
       ) : state.phase === 'closed' ? (
         <RevealScreen
-          question={questionData?.question ?? null}
-          correctOption={questionData?.correct_option}
-          explanation={questionData?.explanation}
-          mySelected={questionData?.my_selected_option ?? state.locked_option}
-          myPoints={questionData?.my_points ?? 0}
+          question={
+            questionData?.question?.question_no === state.current_question_no
+              ? questionData?.question ?? null
+              : null
+          }
+          correctOption={
+            questionData?.question?.question_no === state.current_question_no
+              ? questionData?.correct_option
+              : undefined
+          }
+          explanation={
+            questionData?.question?.question_no === state.current_question_no
+              ? questionData?.explanation
+              : undefined
+          }
+          mySelected={
+            questionData?.question?.question_no === state.current_question_no
+              ? questionData?.my_selected_option ?? state.locked_option
+              : state.locked_option
+          }
+          myPoints={
+            questionData?.question?.question_no === state.current_question_no
+              ? questionData?.my_points ?? 0
+              : 0
+          }
           showLeaderboard={Boolean(state.show_leaderboard_to_teams)}
           leaderboardTop={leaderboard?.top ?? []}
           leaderboardMine={leaderboard?.mine ?? null}
@@ -471,6 +694,7 @@ export function TeamApp() {
           autoAdvance={Boolean(state.auto_advance)}
           phaseEndsAt={state.phase_ends_at}
           paused={Boolean(state.paused)}
+          pausedRemainingMs={state.paused_remaining_ms}
         />
       ) : (
         <FinishedScreen

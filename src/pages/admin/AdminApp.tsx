@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { EmergencyShell } from '../../components/EmergencyShell';
 import { Badge, Button, Panel, Timer, Toast } from '../../components/ui';
+import { formatRpcException } from '../../lib/errors';
 import { rpc } from '../../lib/rpc';
 import { isMockMode, supabase } from '../../lib/supabase';
 import { useAutoAdvanceDriver } from '../../lib/useAutoAdvanceDriver';
@@ -29,19 +30,31 @@ interface AdminAppProps {
 
 export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
   const [role, setRole] = useState<'admin' | 'volunteer' | null | 'checking'>('checking');
+  const [authError, setAuthError] = useState<string | null>(null);
   const [tab, setTab] = useState<AdminTab>(initialTab);
   const [dashboard, setDashboard] = useState<AdminDashboardResponse | null>(null);
+  const [dashError, setDashError] = useState<string | null>(null);
   const [schemaStatus, setSchemaStatus] = useState<SchemaStatusResponse | null>(null);
+  const [schemaError, setSchemaError] = useState<string | null>(null);
   const [realtimeOk, setRealtimeOk] = useState(isMockMode);
+  const [autoRehearsalRunning, setAutoRehearsalRunning] = useState(false);
+  const simulatedRef = useRef<Set<number>>(new Set());
 
   useEffect(() => {
     document.title = 'THE INSTINCT // ADMIN COMMAND';
   }, []);
 
   const checkAuth = useCallback(async () => {
+    setAuthError(null);
     try {
-      const schema = await rpc.getSchemaStatus().catch(() => null);
-      if (schema) setSchemaStatus(schema);
+      try {
+        const schema = await rpc.getSchemaStatus();
+        setSchemaStatus(schema);
+        setSchemaError(null);
+      } catch (err) {
+        const f = formatRpcException(err, 'Unable to check database schema version.');
+        setSchemaError(f.detail ? `${f.message} (${f.detail})` : f.message);
+      }
 
       if (import.meta.env.DEV && isMockMode) {
         const { mockRpc } = await import('../../lib/mockBackend');
@@ -63,9 +76,19 @@ export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
         if (st.role === 'volunteer') setTab('teams');
       } else {
         const legacy = await rpc.adminCheckStatus();
-        setRole(legacy.is_admin ? 'admin' : null);
+        if (legacy.is_admin) {
+          setRole('admin');
+        } else {
+          setAuthError(
+            'Signed in, but this account is not listed in staff_users / admin_users.'
+          );
+          await supabase.auth.signOut().catch(() => undefined);
+          setRole(null);
+        }
       }
-    } catch {
+    } catch (err) {
+      const f = formatRpcException(err, 'Authorization check failed.');
+      setAuthError(f.detail ? `${f.message} (Details: ${f.detail})` : f.message);
       setRole(null);
     }
   }, []);
@@ -75,9 +98,19 @@ export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
     try {
       const res =
         role === 'volunteer' ? await rpc.staffGetDashboard() : await rpc.adminGetDashboard();
-      if (res.ok) setDashboard(res);
-    } catch {
-      // ignore transient error
+      if (res.ok) {
+        setDashboard(res);
+        setDashError(null);
+      } else {
+        setDashError(
+          res.error === 'UNAUTHORIZED'
+            ? 'Session expired or not authorized. Please sign in again.'
+            : `Dashboard error: ${res.error || 'UNKNOWN'}`
+        );
+      }
+    } catch (err) {
+      const f = formatRpcException(err, 'Failed to refresh admin dashboard.');
+      setDashError(f.detail ? `${f.message} (Details: ${f.detail})` : f.message);
     }
   }, [role]);
 
@@ -108,7 +141,31 @@ export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
     };
   }, [fetchDashboard, role]);
 
+  // Persistent 3x Synced Auto Rehearsal driver so switching tabs does not cancel simulation
+  useEffect(() => {
+    if (!autoRehearsalRunning || role !== 'admin') return;
+    const id = window.setInterval(async () => {
+      try {
+        const dash = await rpc.adminGetDashboard();
+        if (!dash.ok) return;
+        const q = dash.config.current_question_no;
+        if (dash.phase === 'open' && q >= 1 && !simulatedRef.current.has(q)) {
+          simulatedRef.current.add(q);
+          await rpc.adminSimulateAnswers(q);
+          await fetchDashboard();
+        }
+        if (dash.phase === 'finished') {
+          setAutoRehearsalRunning(false);
+        }
+      } catch {
+        // retry on next tick
+      }
+    }, 1500);
+    return () => window.clearInterval(id);
+  }, [autoRehearsalRunning, fetchDashboard, role]);
+
   const handleSignOut = async () => {
+    setAutoRehearsalRunning(false);
     if (import.meta.env.DEV && isMockMode) {
       const { mockRpc } = await import('../../lib/mockBackend');
       mockRpc.admin_sign_out();
@@ -117,6 +174,7 @@ export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
     }
     setRole(null);
     setDashboard(null);
+    setDashError(null);
   };
 
   const allTabs: { id: AdminTab; label: string }[] = [
@@ -131,15 +189,14 @@ export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
 
   const tabs = role === 'volunteer' ? allTabs.filter((t) => t.id === 'teams') : allTabs;
 
-  const activeCount = dashboard
-    ? dashboard.teams.filter((t) => t.status === 'active' && !t.is_test).length
-    : 0;
-  const onlineCount = dashboard
-    ? dashboard.teams.filter((t) => t.status === 'active' && !t.is_test && t.online).length
-    : 0;
-  const checkedInCount = dashboard
-    ? dashboard.teams.filter((t) => t.status === 'active' && !t.is_test && t.checked_in).length
-    : 0;
+  const activeNonTest = dashboard
+    ? dashboard.teams.filter((t) => t.status === 'active' && !t.is_test)
+    : [];
+  const onlineTeamsList = activeNonTest.filter((t) => t.online);
+  const notLockedSet = new Set(dashboard?.not_locked_teams ?? []);
+  const activeCount = activeNonTest.length;
+  const onlineCount = onlineTeamsList.length;
+  const checkedInCount = activeNonTest.filter((t) => t.checked_in).length;
 
   useAutoAdvanceDriver({
     enabled: Boolean(
@@ -155,14 +212,15 @@ export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
     allActiveLocked: Boolean(
       dashboard &&
         dashboard.config?.current_question_no > 0 &&
-        dashboard.not_locked_teams?.length === 0 &&
-        onlineCount >= 1
+        onlineTeamsList.length >= 1 &&
+        onlineTeamsList.every((t) => !notLockedSet.has(t.team_name))
     ),
     onAdvanced: () => void fetchDashboard(),
   });
 
   const effectiveSchema = dashboard?.schema_status ?? schemaStatus;
-  const dbOutdated = effectiveSchema && !effectiveSchema.up_to_date;
+  const dbOutdated =
+    (effectiveSchema && !effectiveSchema.up_to_date) || Boolean(schemaError && !effectiveSchema);
 
   return (
     <EmergencyShell
@@ -173,9 +231,9 @@ export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
             <Badge tone={role === 'admin' ? 'amber' : 'neutral'}>{role}</Badge>
             <Button
               type="button"
+              size="sm"
               variant="secondary"
               onClick={() => void handleSignOut()}
-              className="min-h-[34px] py-1 px-2.5 text-[11px]"
             >
               SIGN OUT
             </Button>
@@ -184,14 +242,18 @@ export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
       }
     >
       {dbOutdated && (
-        <div className="mb-4 border-2 border-[var(--accent-red)] bg-[var(--accent-red)]/15 p-4 space-y-1">
+        <div className="no-print mb-4 border-2 border-[var(--accent-red)] bg-[var(--accent-red)]/15 p-4 space-y-1">
           <p className="font-mono-tech text-xs font-bold uppercase text-[var(--accent-red)]">
             Database is out of date. Run supabase/consolidated/run_all.sql
           </p>
           <p className="font-mono-tech text-xs text-[var(--text-primary)]">
-            Current v{effectiveSchema.version} / Required v{effectiveSchema.required_version}
-            {effectiveSchema.missing_rpcs.length > 0 &&
-              ` · Missing RPCs: ${effectiveSchema.missing_rpcs.join(', ')}`}
+            {effectiveSchema
+              ? `Current v${effectiveSchema.version} / Required v${effectiveSchema.required_version}${
+                  effectiveSchema.missing_rpcs.length > 0
+                    ? ` · Missing RPCs: ${effectiveSchema.missing_rpcs.join(', ')}`
+                    : ''
+                }`
+              : schemaError}
           </p>
         </div>
       )}
@@ -203,17 +265,36 @@ export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
           </p>
         </Panel>
       ) : role === null ? (
-        <AdminLogin onSuccess={() => void checkAuth()} />
+        <AdminLogin onSuccess={() => void checkAuth()} authError={authError} />
       ) : !dashboard ? (
-        <Panel label="HOST COMMAND">
-          <p className="py-6 text-center font-mono-tech text-xs uppercase text-[var(--text-muted)]">
-            LOADING DASHBOARD...
-          </p>
-        </Panel>
+        dashError ? (
+          <Panel label="DASHBOARD LOAD ERROR">
+            <div className="space-y-4 py-4">
+              <Toast tone="red" message={dashError} />
+              <div className="flex gap-2">
+                <Button type="button" onClick={() => void fetchDashboard()}>
+                  RETRY
+                </Button>
+                <Button type="button" variant="secondary" onClick={() => void handleSignOut()}>
+                  SIGN OUT
+                </Button>
+              </div>
+            </div>
+          </Panel>
+        ) : (
+          <Panel label="HOST COMMAND">
+            <p className="py-6 text-center font-mono-tech text-xs uppercase text-[var(--text-muted)]">
+              LOADING DASHBOARD...
+            </p>
+          </Panel>
+        )
       ) : (
         <div className="space-y-4">
+          {dashError && <Toast tone="red" message={dashError} />}
           {dashboard.announcement && (
-            <Toast tone="amber" message={`ACTIVE ANNOUNCEMENT: ${dashboard.announcement}`} />
+            <div className="no-print">
+              <Toast tone="amber" message={`ACTIVE ANNOUNCEMENT: ${dashboard.announcement}`} />
+            </div>
           )}
 
           {role === 'admin' && dashboard.config && (
@@ -258,6 +339,7 @@ export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
                     endsAt={dashboard.config.round_ends_at}
                     durationS={(dashboard.config.round_window_minutes ?? 20) * 60}
                     paused={Boolean(dashboard.config.paused)}
+                    pausedRemainingMs={dashboard.config.paused_remaining_ms}
                     size="compact"
                   />
                 ) : dashboard.phase === 'open' ? (
@@ -265,6 +347,7 @@ export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
                     endsAt={dashboard.config.question_ends_at}
                     durationS={dashboard.config.question_duration_s}
                     paused={Boolean(dashboard.config.paused)}
+                    pausedRemainingMs={dashboard.config.paused_remaining_ms}
                     size="compact"
                   />
                 ) : dashboard.config.flow_phase === 'reveal' ||
@@ -277,6 +360,7 @@ export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
                         : dashboard.config.gap_seconds ?? 4
                     }
                     paused={Boolean(dashboard.config.paused)}
+                    pausedRemainingMs={dashboard.config.paused_remaining_ms}
                     size="compact"
                   />
                 ) : (
@@ -316,6 +400,7 @@ export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
           {tab === 'teams' && (
             <AdminTeams
               role={role}
+              flowMode={dashboard.config?.flow_mode ?? 'self_paced'}
               teams={dashboard.teams}
               notLockedTeams={dashboard.not_locked_teams ?? []}
               currentQuestionNo={dashboard.config?.current_question_no ?? 0}
@@ -344,6 +429,12 @@ export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
             <AdminRehearsal
               currentQuestionNo={dashboard.config.current_question_no}
               testTeamsCount={dashboard.teams.filter((t) => t.is_test).length}
+              autoRehearsalRunning={autoRehearsalRunning}
+              onStartAutoRehearsal={() => {
+                simulatedRef.current.clear();
+                setAutoRehearsalRunning(true);
+              }}
+              onStopAutoRehearsal={() => setAutoRehearsalRunning(false)}
               onRefresh={fetchDashboard}
             />
           )}

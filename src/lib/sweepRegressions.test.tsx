@@ -1,0 +1,200 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { QuestionScreen } from '../pages/team/QuestionScreen';
+import { RpcRequestError, formatRpcException } from './errors';
+import { mockRpc } from './mockBackend';
+import { rpc } from './rpc';
+import { useAutoAdvanceDriver } from './useAutoAdvanceDriver';
+
+function createMemoryStorage() {
+  const store = new Map<string, string>();
+  return {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => store.set(k, v),
+    removeItem: (k: string) => store.delete(k),
+  };
+}
+
+function DriverHarness(props: Parameters<typeof useAutoAdvanceDriver>[0]) {
+  useAutoAdvanceDriver(props);
+  return null;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+beforeEach(() => {
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: createMemoryStorage(),
+    configurable: true,
+  });
+  mockRpc.admin_reset_event('RESET');
+});
+
+describe('total sweep regression suite', () => {
+  it('BUG-002: advance_event never transitions a self_paced round', () => {
+    mockRpc.admin_update_scoring_and_mode({ flow_mode: 'self_paced' });
+    mockRpc.admin_start_round();
+    for (let i = 0; i < 20; i++) {
+      const pub = mockRpc.advance_event();
+      expect(pub.flow_mode).toBe('self_paced');
+      expect(pub.flow_phase).toBe('open');
+    }
+  });
+
+  it('BUG-003: useAutoAdvanceDriver keeps retrying when server rejects early close before min_open_seconds', async () => {
+    vi.useFakeTimers();
+    const advanceSpy = vi
+      .spyOn(rpc, 'advanceEvent')
+      .mockResolvedValue({
+        ok: true,
+        phase: 'open',
+        flow_phase: 'open',
+        current_question_no: 1,
+        question_ends_at: new Date(Date.now() + 20_000).toISOString(),
+        question_duration_s: 60,
+        final_revealed: false,
+        eliminate_count: 10,
+        teams_joined: 1,
+        teams_locked: 1,
+        correct_option: null,
+        leaderboard: [],
+        server_now: new Date().toISOString(),
+      });
+
+    const onAdvanced = vi.fn();
+    render(
+      <DriverHarness
+        enabled
+        paused={false}
+        flowPhase="open"
+        questionNo={1}
+        questionEndsAt={new Date(Date.now() + 20_000).toISOString()}
+        allActiveLocked
+        onAdvanced={onAdvanced}
+      />
+    );
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(advanceSpy).toHaveBeenCalledTimes(1);
+
+    // Must schedule follow-up retry instead of permanently stalling
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(advanceSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('BUG-013 & BUG-012: self_paced hides final points until results_open and returns full option text in review', () => {
+    mockRpc.admin_update_scoring_and_mode({ flow_mode: 'self_paced', transition_ms: 0 });
+    const login = mockRpc.team_login('A2B3C4', false);
+    const token = login.session_token!;
+    mockRpc.admin_start_round();
+    mockRpc.team_begin_mission(token);
+
+    for (let i = 0; i < 15; i++) {
+      const q = mockRpc.get_current_question(token);
+      expect(q.question).toBeTruthy();
+      mockRpc.submit_answer(token, q.question!.question_no, 'A');
+    }
+
+    mockRpc.admin_end_round_now();
+    const hiddenState = mockRpc.get_state(token);
+    expect(hiddenState.my_points).toBeNull();
+    expect(hiddenState.my_rank).toBeNull();
+
+    mockRpc.admin_open_results();
+    const openState = mockRpc.get_state(token);
+    expect(openState.my_points).not.toBeNull();
+
+    const rev = mockRpc.get_round_review(token);
+    expect(rev.ok).toBe(true);
+    expect(rev.items?.length).toBe(15);
+    expect(rev.items?.[0].option_a).toBeTruthy();
+    expect(rev.items?.[0].option_b).toBeTruthy();
+  });
+
+  it('BUG-015: QuestionScreen resets expired on deadline extend and shows timeout banner when autoLockOnTimeout has no selection', () => {
+    vi.useFakeTimers();
+    const pastEnd = new Date(Date.now() - 1000).toISOString();
+    const futureEnd = new Date(Date.now() + 30_000).toISOString();
+    const q = {
+      question_no: 1,
+      body: 'Emergency test?',
+      option_a: 'Opt A',
+      option_b: 'Opt B',
+      option_c: 'Opt C',
+      option_d: 'Opt D',
+    };
+
+    const { rerender } = render(
+      <QuestionScreen
+        token="t1"
+        teamName="Alpha"
+        question={q}
+        endsAt={pastEnd}
+        durationS={60}
+        graceMs={1500}
+        autoLockOnTimeout
+        serverLockedOption={null}
+        connected
+        onLocked={vi.fn()}
+        onSessionReplaced={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/Time up\. Not locked, so no answer counted\./i)).toBeTruthy();
+
+    rerender(
+      <QuestionScreen
+        token="t1"
+        teamName="Alpha"
+        question={q}
+        endsAt={futureEnd}
+        durationS={60}
+        graceMs={1500}
+        autoLockOnTimeout
+        serverLockedOption={null}
+        connected
+        onLocked={vi.fn()}
+        onSessionReplaced={vi.fn()}
+      />
+    );
+
+    const optBtn = screen.getByRole('button', { name: /Opt A/i }) as HTMLButtonElement;
+    expect(optBtn.disabled).toBe(false);
+    fireEvent.click(optBtn);
+    expect(screen.getByRole('button', { name: /LOCK ANSWER \(A\)/i })).toBeTruthy();
+  });
+
+  it('BUG-017: formatRpcException never labels schema cache or HTTP errors as Network error', () => {
+    const schemaErr = new RpcRequestError(
+      'Could not find the function public.admin_end_round_now without parameters in the schema cache',
+      { code: 'PGRST202', isNetworkFailure: false }
+    );
+    const f = formatRpcException(schemaErr);
+    expect(f.message).toContain('Database is out of date');
+    expect(f.detail).toBe('PGRST202');
+
+    const netErr = new RpcRequestError('TypeError: Failed to fetch', {
+      isNetworkFailure: true,
+    });
+    expect(formatRpcException(netErr).detail).toBe('NETWORK_ERROR');
+  });
+
+  it('BUG-024 & BUG-022: admin_reset_event accepts RESET LIVE EVENT and simulate_answers updates self_paced progress', () => {
+    mockRpc.admin_create_test_teams(5);
+    mockRpc.admin_update_scoring_and_mode({ flow_mode: 'self_paced' });
+    mockRpc.admin_start_round();
+    const sim = mockRpc.admin_simulate_answers(15);
+    expect(sim.ok).toBe(true);
+    const dash = mockRpc.admin_get_dashboard();
+    const testTeam = dash.teams.find((t) => t.is_test);
+    expect(testTeam?.progress_status).toBe('finished');
+
+    expect(mockRpc.admin_reset_event('RESET LIVE EVENT').ok).toBe(true);
+    expect(mockRpc.admin_get_dashboard().phase).toBe('lobby');
+  });
+});

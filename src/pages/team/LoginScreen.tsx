@@ -1,6 +1,6 @@
 import { useEffect, useState, type ClipboardEvent, type FormEvent } from 'react';
 import { Button, Panel, Toast } from '../../components/ui';
-import { formatTeamError } from '../../lib/errors';
+import { formatRpcException, formatTeamError } from '../../lib/errors';
 import { rpc } from '../../lib/rpc';
 import type { TeamSession } from '../../lib/types';
 
@@ -66,8 +66,8 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
       } else {
         setError(formatTeamError(res.error, false));
       }
-    } catch {
-      setError(formatTeamError(undefined, true));
+    } catch (err) {
+      setError(formatRpcException(err, 'Unable to verify team code.'));
     } finally {
       setLoading(false);
     }

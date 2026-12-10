@@ -14,7 +14,7 @@ export function calculateSpeedPoints(opts: {
     return 0;
   }
   if (opts.scoringMode === 'flat') {
-    return 10;
+    return Math.max(0, opts.basePoints);
   }
   const dur = Math.max(1, opts.durationMs);
   const clamped = Math.max(0, Math.min(dur, opts.responseMs));

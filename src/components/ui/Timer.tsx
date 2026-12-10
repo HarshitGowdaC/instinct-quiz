@@ -8,6 +8,7 @@ interface TimerProps {
   hasLocked?: boolean;
   onExpire?: () => void;
   paused?: boolean;
+  pausedRemainingMs?: number | null;
   size?: 'compact' | 'hero' | 'projector';
 }
 
@@ -18,17 +19,25 @@ export function Timer({
   hasLocked = false,
   onExpire,
   paused = false,
+  pausedRemainingMs = null,
   size = 'hero',
 }: TimerProps) {
   const [remainingMs, setRemainingMs] = useState<number>(() =>
-    sharedServerClock.getRemainingMs(endsAt)
+    paused && pausedRemainingMs !== null && pausedRemainingMs !== undefined
+      ? Math.max(0, pausedRemainingMs)
+      : sharedServerClock.getRemainingMs(endsAt)
   );
   const onExpireRef = useRef(onExpire);
   onExpireRef.current = onExpire;
   const firedForRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (paused) return;
+    if (paused) {
+      if (pausedRemainingMs !== null && pausedRemainingMs !== undefined) {
+        setRemainingMs(Math.max(0, pausedRemainingMs));
+      }
+      return;
+    }
     firedForRef.current = null;
     const update = () => {
       const rem = sharedServerClock.getRemainingMs(endsAt);
@@ -51,7 +60,7 @@ export function Timer({
       window.clearInterval(id);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [endsAt, paused]);
+  }, [endsAt, paused, pausedRemainingMs]);
 
   const remainingSec = Math.ceil(remainingMs / 1000);
   const totalMs = Math.max(1000, durationS * 1000);

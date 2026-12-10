@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Badge, Button, Panel, Table, Toast } from '../../components/ui';
+import { formatRpcException } from '../../lib/errors';
 import { rpc } from '../../lib/rpc';
 import type { StaffUserRow } from '../../lib/types';
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function AdminStaff() {
   const [rows, setRows] = useState<StaffUserRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
   const [userId, setUserId] = useState('');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<'volunteer' | 'admin'>('volunteer');
@@ -12,11 +17,20 @@ export function AdminStaff() {
   const [busy, setBusy] = useState(false);
 
   const loadStaff = useCallback(async () => {
+    setLoading(true);
+    setLoadErr(null);
     try {
       const res = await rpc.adminListStaff();
-      if (res.ok && res.rows) setRows(res.rows);
-    } catch {
-      // ignore
+      if (res.ok && res.rows) {
+        setRows(res.rows);
+      } else {
+        setLoadErr(`Failed to load staff (${res.error || 'UNKNOWN_ERROR'})`);
+      }
+    } catch (err) {
+      const f = formatRpcException(err, 'Failed to load staff.');
+      setLoadErr(f.detail ? `${f.message} (Details: ${f.detail})` : f.message);
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -26,10 +40,15 @@ export function AdminStaff() {
 
   const handleAdd = async (e: FormEvent) => {
     e.preventDefault();
+    const uid = userId.trim();
+    if (!UUID_REGEX.test(uid)) {
+      setMsg({ tone: 'red', text: 'Enter a valid Supabase Auth User UUID (8-4-4-4-12 hex).' });
+      return;
+    }
     setBusy(true);
     setMsg(null);
     try {
-      const res = await rpc.adminUpsertStaff(userId.trim(), email.trim(), role, true);
+      const res = await rpc.adminUpsertStaff(uid, email.trim(), role, true);
       if (res.ok) {
         setMsg({ tone: 'green', text: `Saved ${role} access.` });
         setUserId('');
@@ -38,6 +57,9 @@ export function AdminStaff() {
       } else {
         setMsg({ tone: 'red', text: `Failed: ${res.error}` });
       }
+    } catch (err) {
+      const f = formatRpcException(err, 'Failed to save staff.');
+      setMsg({ tone: 'red', text: f.detail ? `${f.message} (Details: ${f.detail})` : f.message });
     } finally {
       setBusy(false);
     }
@@ -45,9 +67,27 @@ export function AdminStaff() {
 
   const toggleActive = async (row: StaffUserRow) => {
     setBusy(true);
+    setMsg(null);
     try {
-      await rpc.adminUpsertStaff(row.user_id, row.email ?? '', row.role, !row.active);
+      const res = await rpc.adminUpsertStaff(row.user_id, row.email ?? '', row.role, !row.active);
+      if (!res.ok) {
+        setMsg({
+          tone: 'red',
+          text:
+            res.error === 'CANNOT_DEMOTE_SELF'
+              ? 'You cannot deactivate your own admin account.'
+              : `Update failed: ${res.error}`,
+        });
+      } else {
+        setMsg({
+          tone: 'green',
+          text: `${row.email || row.user_id} marked ${row.active ? 'INACTIVE' : 'ACTIVE'}.`,
+        });
+      }
       await loadStaff();
+    } catch (err) {
+      const f = formatRpcException(err, 'Failed to update staff status.');
+      setMsg({ tone: 'red', text: f.detail ? `${f.message} (Details: ${f.detail})` : f.message });
     } finally {
       setBusy(false);
     }
@@ -104,33 +144,48 @@ export function AdminStaff() {
       </Panel>
 
       <Panel label={`STAFF ROSTER (${rows.length})`}>
-        <Table headers={['EMAIL', 'USER ID', 'ROLE', 'STATUS', 'ACTION']}>
-          {rows.map((r) => (
-            <tr key={r.user_id}>
-              <td className="px-3 py-2.5 font-bold">{r.email || '—'}</td>
-              <td className="px-3 py-2.5 text-[var(--text-muted)]">{r.user_id}</td>
-              <td className="px-3 py-2.5">
-                <Badge tone={r.role === 'admin' ? 'amber' : 'neutral'}>{r.role}</Badge>
-              </td>
-              <td className="px-3 py-2.5">
-                <Badge tone={r.active ? 'green' : 'red'}>
-                  {r.active ? 'ACTIVE' : 'INACTIVE'}
-                </Badge>
-              </td>
-              <td className="px-3 py-2.5">
-                <Button
-                  type="button"
-                  variant={r.active ? 'danger' : 'safe'}
-                  disabled={busy}
-                  onClick={() => void toggleActive(r)}
-                  className="min-h-[34px] py-1 px-2.5 text-[11px]"
-                >
-                  {r.active ? 'DEACTIVATE' : 'REACTIVATE'}
-                </Button>
-              </td>
-            </tr>
-          ))}
-        </Table>
+        {loading && rows.length === 0 ? (
+          <p className="font-mono-tech text-xs text-[var(--text-muted)] py-4">LOADING STAFF...</p>
+        ) : loadErr ? (
+          <div className="space-y-3">
+            <Toast tone="red" message={loadErr} />
+            <Button type="button" onClick={() => void loadStaff()}>
+              RETRY
+            </Button>
+          </div>
+        ) : rows.length === 0 ? (
+          <p className="font-mono-tech text-xs text-[var(--text-muted)]">
+            No staff users listed yet. Create users in Supabase Auth and paste their UUID above.
+          </p>
+        ) : (
+          <Table headers={['EMAIL', 'USER ID', 'ROLE', 'STATUS', 'ACTION']}>
+            {rows.map((r) => (
+              <tr key={r.user_id}>
+                <td className="px-3 py-2.5 font-bold">{r.email || '—'}</td>
+                <td className="px-3 py-2.5 text-[var(--text-muted)]">{r.user_id}</td>
+                <td className="px-3 py-2.5">
+                  <Badge tone={r.role === 'admin' ? 'amber' : 'neutral'}>{r.role}</Badge>
+                </td>
+                <td className="px-3 py-2.5">
+                  <Badge tone={r.active ? 'green' : 'red'}>
+                    {r.active ? 'ACTIVE' : 'INACTIVE'}
+                  </Badge>
+                </td>
+                <td className="px-3 py-2.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={r.active ? 'danger' : 'safe'}
+                    disabled={busy}
+                    onClick={() => void toggleActive(r)}
+                  >
+                    {r.active ? 'DEACTIVATE' : 'REACTIVATE'}
+                  </Button>
+                </td>
+              </tr>
+            ))}
+          </Table>
+        )}
       </Panel>
     </div>
   );

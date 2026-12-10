@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Badge, Button, OptionCard, Panel, Timer, Toast } from '../../components/ui';
-import { mapTeamError } from '../../lib/errors';
+import { formatRpcException, isLikelyNetworkFailure, mapTeamError } from '../../lib/errors';
 import { rpc } from '../../lib/rpc';
 import { sharedServerClock } from '../../lib/time';
 import type { OptionLetter, QuestionPayload } from '../../lib/types';
@@ -19,6 +19,7 @@ interface QuestionScreenProps {
   connected: boolean;
   latencyMs?: number | null;
   paused?: boolean;
+  pausedRemainingMs?: number | null;
   teamsLocked?: number;
   activeTeamsCount?: number;
   onLocked: (opt: OptionLetter, allActiveLocked?: boolean) => void;
@@ -46,6 +47,7 @@ export function QuestionScreen({
   connected,
   latencyMs = null,
   paused = false,
+  pausedRemainingMs = null,
   teamsLocked = 0,
   activeTeamsCount = 0,
   onLocked,
@@ -55,7 +57,9 @@ export function QuestionScreen({
   const [lockedOption, setLockedOption] = useState<OptionLetter | null>(serverLockedOption);
   const [sending, setSending] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [expired, setExpired] = useState(false);
+  const [expired, setExpired] = useState<boolean>(() =>
+    Boolean(!paused && endsAt && sharedServerClock.getRemainingMs(endsAt) <= 0)
+  );
   const retryTimerRef = useRef<number | null>(null);
   const autoSubmittedRef = useRef(false);
 
@@ -64,12 +68,29 @@ export function QuestionScreen({
     setLockedOption(serverLockedOption);
     setSending(false);
     setStatusMsg(null);
-    setExpired(false);
     autoSubmittedRef.current = false;
     return () => {
       if (retryTimerRef.current) window.clearTimeout(retryTimerRef.current);
     };
   }, [question?.question_no, serverLockedOption]);
+
+  useEffect(() => {
+    if (paused) {
+      if (retryTimerRef.current) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+      setSending(false);
+    }
+  }, [paused]);
+
+  useEffect(() => {
+    if (!paused && endsAt) {
+      const rem = sharedServerClock.getRemainingMs(endsAt);
+      setExpired(rem <= 0);
+      if (rem > 0) autoSubmittedRef.current = false;
+    }
+  }, [endsAt, paused]);
 
   const attemptSubmit = useCallback(
     async (opt: OptionLetter, attempt = 0) => {
@@ -104,12 +125,16 @@ export function QuestionScreen({
 
         setSending(false);
         setStatusMsg(mapTeamError(res.error));
-      } catch {
+      } catch (err) {
+        const formatted = formatRpcException(err, 'Failed to submit answer');
+        const networkRetryable =
+          isLikelyNetworkFailure(err) ||
+          /500|502|503|504|429|timeout/i.test(formatted.message);
         const endsMs = endsAt ? Date.parse(endsAt) : 0;
         const stillInGrace =
           endsMs > 0 && sharedServerClock.getServerNowMs() <= endsMs + graceMs;
 
-        if (stillInGrace) {
+        if (networkRetryable && stillInGrace) {
           const jitter = Math.floor(Math.random() * 250);
           const delay = Math.min(3000, 400 * Math.pow(2, attempt)) + jitter;
           setStatusMsg('Reconnecting... retrying lock automatically');
@@ -118,8 +143,14 @@ export function QuestionScreen({
           }, delay);
         } else {
           setSending(false);
-          setExpired(true);
-          setStatusMsg('Network lost past deadline. Answer not locked.');
+          if (networkRetryable && !stillInGrace) {
+            setExpired(true);
+            setStatusMsg('Network lost past deadline. Answer not locked.');
+          } else {
+            setStatusMsg(
+              formatted.detail ? `${formatted.message} (Details: ${formatted.detail})` : formatted.message
+            );
+          }
         }
       }
     },
@@ -192,6 +223,7 @@ export function QuestionScreen({
           showHintAt10s={!isLocked && !expired}
           hasLocked={isLocked}
           paused={paused}
+          pausedRemainingMs={pausedRemainingMs}
           onExpire={handleExpire}
           size="hero"
         />
@@ -251,7 +283,7 @@ export function QuestionScreen({
           )
         ) : paused ? (
           <Toast tone="amber" message="Quiz paused by host. Stand by." />
-        ) : expired && !sending && !autoLockOnTimeout ? (
+        ) : expired && !sending && (!autoLockOnTimeout || !selected) ? (
           <Toast
             tone="red"
             message={statusMsg || 'Time up. Not locked, so no answer counted.'}

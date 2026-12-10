@@ -7,6 +7,62 @@ export interface FormattedError {
   detail?: string;
 }
 
+export class RpcRequestError extends Error {
+  readonly code?: string;
+  readonly isNetworkFailure: boolean;
+
+  constructor(message: string, opts?: { code?: string; isNetworkFailure?: boolean }) {
+    super(message);
+    this.name = 'RpcRequestError';
+    this.code = opts?.code;
+    this.isNetworkFailure = Boolean(opts?.isNetworkFailure);
+  }
+}
+
+export function isLikelyNetworkFailure(err: unknown): boolean {
+  if (err instanceof RpcRequestError) return err.isNetworkFailure;
+  if (err instanceof TypeError) return true;
+  const msg = err instanceof Error ? err.message.toLowerCase() : '';
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('load failed') ||
+    msg.includes('err_internet_disconnected')
+  );
+}
+
+export function formatRpcException(err: unknown, fallback = 'Request failed'): FormattedError {
+  if (err instanceof RpcRequestError) {
+    if (err.isNetworkFailure) {
+      return {
+        message: 'Connection issue. Check your Wi-Fi and try again.',
+        detail: err.code || 'NETWORK_ERROR',
+      };
+    }
+    const schemaOutdated =
+      err.message.includes('schema cache') || err.code === 'PGRST202';
+    if (schemaOutdated) {
+      return {
+        message: 'Database is out of date. Run supabase/consolidated/run_all.sql',
+        detail: err.code || 'PGRST202',
+      };
+    }
+    return {
+      message: err.message || fallback,
+      detail: err.code,
+    };
+  }
+  if (isLikelyNetworkFailure(err)) {
+    return {
+      message: 'Connection issue. Check your Wi-Fi and try again.',
+      detail: 'NETWORK_ERROR',
+    };
+  }
+  const msg = err instanceof Error ? err.message : fallback;
+  return { message: msg || fallback };
+}
+
 export function formatTeamError(code?: string, isNetworkFailure = false): FormattedError {
   if (isNetworkFailure || !code) {
     return {
@@ -35,11 +91,21 @@ export function formatTeamError(code?: string, isNetworkFailure = false): Format
     case 'QUESTION_NOT_OPEN':
     case 'QUESTION_CLOSED':
       return { message: 'This scenario has already closed.', detail: code };
+    case 'IN_TRANSITION':
+      return { message: 'Next scenario is preparing. Wait one second and lock again.', detail: code };
     case 'PAUSED':
       return { message: 'The quiz is paused by the host. Stand by.', detail: code };
     case 'ROUND_ENDED':
     case 'ROUND_NOT_ACTIVE':
       return { message: 'The round is not active right now.', detail: code };
+    case 'PRACTICE_NOT_ACTIVE':
+      return { message: 'Practice drill is not currently open.', detail: code };
+    case 'TIEBREAK_NOT_ACTIVE':
+    case 'NOT_IN_TIEBREAK':
+      return { message: 'No active tiebreaker for your unit.', detail: code };
+    case 'KEY_MISSING':
+    case 'QUESTION_NOT_FOUND':
+      return { message: 'Scenario key is not loaded. Alert a volunteer immediately.', detail: code };
     case 'NOT_STARTED':
       return { message: 'Tap BEGIN MISSION to start your scenarios.', detail: code };
     case 'TIME_EXPIRED':
@@ -52,5 +118,6 @@ export function formatTeamError(code?: string, isNetworkFailure = false): Format
 }
 
 export function mapTeamError(code?: string): string {
-  return formatTeamError(code, !code).message;
+  const f = formatTeamError(code, !code);
+  return f.detail && f.detail !== 'NETWORK_ERROR' ? `${f.message} (Details: ${f.detail})` : f.message;
 }

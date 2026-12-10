@@ -142,6 +142,10 @@ export interface RoundReviewItem {
   display_no: number;
   question_no: number;
   body: string;
+  option_a?: string;
+  option_b?: string;
+  option_c?: string;
+  option_d?: string;
   is_void: boolean;
   selected_option: OptionLetter | null;
   correct_option: OptionLetter;
@@ -153,6 +157,7 @@ export interface RoundReviewItem {
 }
 
 export interface MissionBoardRow {
+  team_id?: string;
   team_name: string;
   status: TeamProgressStatus;
   progress: number;
@@ -293,6 +298,15 @@ export interface AdminConfig {
 export interface AdminQuestionDetail extends QuestionPayload {
   correct_option: OptionLetter;
   explanation: string;
+  is_void?: boolean;
+}
+
+export interface TiebreakRow {
+  team_id: string;
+  team_name: string;
+  selected_option: OptionLetter | null;
+  is_correct: boolean | null;
+  submitted_at: string | null;
 }
 
 export interface AdminDashboardResponse {

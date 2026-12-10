@@ -1,10 +1,10 @@
+import { isLikelyNetworkFailure, RpcRequestError } from './errors';
 import { isMockMode, supabase } from './supabase';
 import { sharedServerClock } from './time';
 import type { ParsedQuestionRow, ParsedTeamRow } from './csv';
 import type {
   AdminDashboardResponse,
   CurrentQuestionResponse,
-  FinalResultResponse,
   FlowMode,
   LeaderboardResponse,
   OptionLetter,
@@ -15,6 +15,7 @@ import type {
   StaffUserRow,
   SubmitAnswerResponse,
   TeamStateResponse,
+  TiebreakRow,
 } from './types';
 
 async function getMockRpc() {
@@ -50,7 +51,7 @@ async function callRpc<T>(
     throw new Error('SUPABASE_NOT_CONFIGURED');
   }
 
-  let lastError: Error | null = null;
+  let lastError: RpcRequestError | null = null;
   for (let attempt = 0; attempt <= retries; attempt++) {
     await acquireRpcSlot();
     try {
@@ -58,7 +59,11 @@ async function callRpc<T>(
       const { data, error } = await supabase.rpc(fnName, params ?? {});
       const receiptMs = Date.now();
       if (error) {
-        throw new Error(error.message || `RPC ${fnName} failed`);
+        const msg = error.message || `RPC ${fnName} failed`;
+        throw new RpcRequestError(msg, {
+          code: error.code,
+          isNetworkFailure: isLikelyNetworkFailure(new Error(msg)),
+        });
       }
       const result = data as T;
       if (
@@ -75,16 +80,23 @@ async function callRpc<T>(
       }
       return result;
     } catch (err) {
-      lastError = err instanceof Error ? err : new Error(`RPC ${fnName} failed`);
-      if (attempt < retries) {
+      lastError =
+        err instanceof RpcRequestError
+          ? err
+          : new RpcRequestError(err instanceof Error ? err.message : `RPC ${fnName} failed`, {
+              isNetworkFailure: isLikelyNetworkFailure(err),
+            });
+      if (attempt < retries && (lastError.isNetworkFailure || /500|502|503|504|429|timeout|rate limit/i.test(lastError.message))) {
         const backoff = Math.min(3000, 350 * Math.pow(2, attempt) + Math.floor(Math.random() * 250));
         await new Promise((r) => setTimeout(r, backoff));
+      } else {
+        break;
       }
     } finally {
       releaseRpcSlot();
     }
   }
-  throw lastError ?? new Error(`RPC ${fnName} failed`);
+  throw lastError ?? new RpcRequestError(`RPC ${fnName} failed`, { isNetworkFailure: false });
 }
 
 export const rpc = {
@@ -130,8 +142,8 @@ export const rpc = {
     if (import.meta.env.DEV && isMockMode) {
       return {
         ok: true,
-        version: 10,
-        required_version: 10,
+        version: 11,
+        required_version: 11,
         up_to_date: true,
         missing_rpcs: [],
         server_now: new Date().toISOString(),
@@ -207,11 +219,6 @@ export const rpc = {
   async getLeaderboard(token: string): Promise<LeaderboardResponse> {
     if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).get_leaderboard(token);
     return callRpc<LeaderboardResponse>('get_leaderboard', { p_token: token }, 2);
-  },
-
-  async getFinalResult(token: string): Promise<FinalResultResponse> {
-    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).get_final_result(token);
-    return callRpc<FinalResultResponse>('get_final_result', { p_token: token });
   },
 
   async teamBeginMission(token: string) {
@@ -369,6 +376,39 @@ export const rpc = {
       p_mode: modeStr,
       p_reason: reason,
     });
+  },
+
+  async adminUpdateTeam(
+    teamId: string,
+    teamName: string,
+    members?: string,
+    college?: string,
+    phone?: string
+  ) {
+    if (import.meta.env.DEV && isMockMode) {
+      return (await getMockRpc()).admin_update_team(teamId, teamName, members, college, phone);
+    }
+    return callRpc<{ ok: boolean; error?: string }>('admin_update_team', {
+      p_team_id: teamId,
+      p_team_name: teamName,
+      p_members: members ?? null,
+      p_college: college ?? null,
+      p_phone: phone ?? null,
+    });
+  },
+
+  async adminGetTiebreakStatus() {
+    if (import.meta.env.DEV && isMockMode) {
+      return { ok: true, tiebreak_active: false, rows: [] as TiebreakRow[] };
+    }
+    return callRpc<{ ok: boolean; error?: string; tiebreak_active?: boolean; rows?: TiebreakRow[] }>(
+      'admin_get_tiebreak_status'
+    );
+  },
+
+  async adminCloseTiebreak() {
+    if (import.meta.env.DEV && isMockMode) return { ok: true };
+    return callRpc<{ ok: boolean; error?: string }>('admin_close_tiebreak');
   },
 
   async staffCheckStatus() {
@@ -597,17 +637,20 @@ export const rpc = {
     });
   },
 
-  async adminBoundaryOverride(winnerTeamId: string, loserTeamId: string) {
+  async adminBoundaryOverride(winnerTeamId: string, loserTeamId: string, reason = 'Host override') {
     if (import.meta.env.DEV && isMockMode) {
       return (await getMockRpc()).admin_boundary_override(winnerTeamId, loserTeamId);
     }
     return callRpc<{ ok: boolean; error?: string }>('admin_boundary_override', {
       p_winner_team_id: winnerTeamId,
       p_loser_team_id: loserTeamId,
+      p_reason: reason,
     });
   },
 
-  async adminExportLeaderboard(includeTest = false) {
+  async adminExportLeaderboard(
+    includeTest = false
+  ): Promise<{ ok: boolean; error?: string; rows?: unknown[] }> {
     if (import.meta.env.DEV && isMockMode) {
       return (await getMockRpc()).admin_export_leaderboard(includeTest);
     }
@@ -616,7 +659,9 @@ export const rpc = {
     });
   },
 
-  async adminExportAnswers(includeTest = false) {
+  async adminExportAnswers(
+    includeTest = false
+  ): Promise<{ ok: boolean; error?: string; rows?: unknown[] }> {
     if (import.meta.env.DEV && isMockMode) {
       return (await getMockRpc()).admin_export_answers(includeTest);
     }
@@ -625,12 +670,14 @@ export const rpc = {
     });
   },
 
-  async adminExportEventLog() {
+  async adminExportEventLog(): Promise<{ ok: boolean; error?: string; rows?: unknown[] }> {
     if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_export_event_log();
     return callRpc<{ ok: boolean; error?: string; rows?: unknown[] }>('admin_export_event_log');
   },
 
-  async adminCreateTestTeams(count: number) {
+  async adminCreateTestTeams(
+    count: number
+  ): Promise<{ ok: boolean; error?: string; created?: number }> {
     if (import.meta.env.DEV && isMockMode) {
       return (await getMockRpc()).admin_create_test_teams(count);
     }

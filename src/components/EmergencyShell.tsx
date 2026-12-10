@@ -32,7 +32,7 @@ export function EmergencyShell({
 }: EmergencyShellProps) {
   return (
     <div className="min-h-dvh flex flex-col bg-[var(--bg-console)] text-[var(--text-primary)] console-scanline">
-      <header className="bg-[var(--bg-panel)] border-b border-[var(--border-hairline)] px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2">
+      <header className="no-print bg-[var(--bg-panel)] border-b border-[var(--border-hairline)] px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <WarningIcon className="w-4 h-4 shrink-0 text-[var(--accent-amber)]" />
           <span className="font-mono-tech text-[11px] font-bold tracking-wider uppercase truncate text-[var(--text-primary)]">
@@ -41,12 +41,12 @@ export function EmergencyShell({
         </div>
         {rightBadge && <div className="shrink-0">{rightBadge}</div>}
       </header>
-      <div aria-hidden="true" className="w-full h-1.5 hazard-stripe-sm opacity-80" />
+      <div aria-hidden="true" className="no-print w-full h-1.5 hazard-stripe-sm opacity-80" />
 
       {reconnecting && (
         <div
           role="status"
-          className="bg-[var(--accent-amber)] text-[var(--bg-console)] font-mono-tech text-xs font-bold text-center py-1.5 px-3 tracking-wider uppercase"
+          className="no-print bg-[var(--accent-amber)] text-[var(--bg-console)] font-mono-tech text-xs font-bold text-center py-1.5 px-3 tracking-wider uppercase"
         >
           Reconnecting... Keep this screen open
         </div>
@@ -60,7 +60,7 @@ export function EmergencyShell({
         {children}
       </main>
 
-      <footer className="border-t border-[var(--border-hairline)] px-3 sm:px-5 py-2.5 font-mono-tech text-[11px] tracking-wider flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-panel)] text-[var(--text-muted)]">
+      <footer className="no-print border-t border-[var(--border-hairline)] px-3 sm:px-5 py-2.5 font-mono-tech text-[11px] tracking-wider flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-panel)] text-[var(--text-muted)]">
         <span>THE INSTINCT // ROUND 1</span>
         <span>AWS SBG CLUB, DBIT</span>
       </footer>

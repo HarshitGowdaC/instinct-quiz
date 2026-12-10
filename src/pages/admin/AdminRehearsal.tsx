@@ -1,47 +1,35 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Badge, Button, Panel, Toast } from '../../components/ui';
+import { formatRpcException } from '../../lib/errors';
 import { rpc } from '../../lib/rpc';
 
 interface AdminRehearsalProps {
   currentQuestionNo: number;
   testTeamsCount: number;
+  autoRehearsalRunning: boolean;
+  onStartAutoRehearsal: () => void;
+  onStopAutoRehearsal: () => void;
   onRefresh: () => Promise<void>;
 }
 
 export function AdminRehearsal({
   currentQuestionNo,
   testTeamsCount,
+  autoRehearsalRunning,
+  onStartAutoRehearsal,
+  onStopAutoRehearsal,
   onRefresh,
 }: AdminRehearsalProps) {
   const [count, setCount] = useState(20);
   const [qNo, setQNo] = useState(Math.max(1, currentQuestionNo));
   const [msg, setMsg] = useState<{ tone: 'green' | 'red' | 'amber'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [autoRunning, setAutoRunning] = useState(false);
-  const simulatedRef = useRef<Set<number>>(new Set());
 
   useEffect(() => {
-    if (!autoRunning) return;
-    const id = window.setInterval(async () => {
-      try {
-        const dash = await rpc.adminGetDashboard();
-        if (!dash.ok) return;
-        const q = dash.config.current_question_no;
-        if (dash.phase === 'open' && q >= 1 && !simulatedRef.current.has(q)) {
-          simulatedRef.current.add(q);
-          await rpc.adminSimulateAnswers(q);
-          await onRefresh();
-        }
-        if (dash.phase === 'finished') {
-          setAutoRunning(false);
-          setMsg({ tone: 'green', text: '3x Auto Rehearsal completed all 15 questions!' });
-        }
-      } catch {
-        // ignore transient error
-      }
-    }, 1500);
-    return () => window.clearInterval(id);
-  }, [autoRunning, onRefresh]);
+    if (currentQuestionNo >= 1 && currentQuestionNo <= 15) {
+      setQNo(currentQuestionNo);
+    }
+  }, [currentQuestionNo]);
 
   const run = async (
     fn: () => Promise<{
@@ -64,6 +52,9 @@ export function AdminRehearsal({
       else if (res.deleted_teams !== undefined)
         setMsg({ tone: 'green', text: `Deleted ${res.deleted_teams} test teams.` });
       await onRefresh();
+    } catch (err) {
+      const f = formatRpcException(err, 'Rehearsal action failed.');
+      setMsg({ tone: 'red', text: f.detail ? `${f.message} (Details: ${f.detail})` : f.message });
     } finally {
       setBusy(false);
     }
@@ -72,10 +63,18 @@ export function AdminRehearsal({
   const handleStart3xRehearsal = async () => {
     setBusy(true);
     setMsg(null);
-    simulatedRef.current.clear();
     try {
       if (testTeamsCount === 0) {
-        await rpc.adminCreateTestTeams(15);
+        const cr = await rpc.adminCreateTestTeams(15);
+        if (!cr.ok) {
+          setMsg({ tone: 'red', text: `Failed to spawn test teams: ${cr.error}` });
+          return;
+        }
+      }
+      const modeRes = await rpc.adminUpdateScoringAndMode({ flow_mode: 'synced' });
+      if (!modeRes.ok) {
+        setMsg({ tone: 'red', text: `Could not switch to synced mode: ${modeRes.error}` });
+        return;
       }
       await rpc.adminSetOption({ duration_s: 15 });
       await rpc.adminUpdateFlowSettings({
@@ -90,12 +89,15 @@ export function AdminRehearsal({
         setMsg({ tone: 'red', text: `Could not start 3x rehearsal: ${start.error}` });
         return;
       }
-      setAutoRunning(true);
+      onStartAutoRehearsal();
       setMsg({
         tone: 'amber',
-        text: '3x Auto Rehearsal running (15s open / 3s reveal / 2s gap). Watch CONTROL or /screen.',
+        text: '3x Synced Auto Rehearsal running (15s open / 3s reveal / 2s gap). Watch CONTROL or /screen.',
       });
       await onRefresh();
+    } catch (err) {
+      const f = formatRpcException(err, '3x rehearsal failed.');
+      setMsg({ tone: 'red', text: f.detail ? `${f.message} (Details: ${f.detail})` : f.message });
     } finally {
       setBusy(false);
     }
@@ -106,9 +108,13 @@ export function AdminRehearsal({
     setMsg(null);
     try {
       if (testTeamsCount === 0) {
-        await rpc.adminCreateTestTeams(20);
+        const cr = await rpc.adminCreateTestTeams(20);
+        if (!cr.ok) {
+          setMsg({ tone: 'red', text: `Failed to spawn test teams: ${cr.error}` });
+          return;
+        }
       }
-      await rpc.adminUpdateScoringAndMode({
+      const modeRes = await rpc.adminUpdateScoringAndMode({
         flow_mode: 'self_paced',
         scoring_mode: 'speed',
         base_points: 500,
@@ -116,6 +122,10 @@ export function AdminRehearsal({
         round_window_minutes: 10,
         transition_ms: 500,
       });
+      if (!modeRes.ok) {
+        setMsg({ tone: 'red', text: `Mode config rejected: ${modeRes.error}` });
+        return;
+      }
       await rpc.adminSetOption({ duration_s: 15 });
       const start = await rpc.adminStartRound();
       if (!start.ok) {
@@ -127,9 +137,12 @@ export function AdminRehearsal({
       }
       setMsg({
         tone: 'green',
-        text: 'Self-paced rehearsal started and simulated test team answers across Q1–Q15!',
+        text: 'Self-paced rehearsal started and simulated test team progress across Q1–Q15!',
       });
       await onRefresh();
+    } catch (err) {
+      const f = formatRpcException(err, 'Self-paced rehearsal failed.');
+      setMsg({ tone: 'red', text: f.detail ? `${f.message} (Details: ${f.detail})` : f.message });
     } finally {
       setBusy(false);
     }
@@ -160,7 +173,7 @@ export function AdminRehearsal({
           <div className="flex flex-wrap gap-2">
             <Button
               type="button"
-              disabled={busy || autoRunning}
+              disabled={busy || autoRehearsalRunning}
               onClick={() => void handleStartSelfPacedRehearsal()}
             >
               RUN FULL SELF-PACED REHEARSAL
@@ -168,10 +181,10 @@ export function AdminRehearsal({
             <Button
               type="button"
               variant="secondary"
-              disabled={busy || autoRunning}
+              disabled={busy || autoRehearsalRunning}
               onClick={() => void handleStart3xRehearsal()}
             >
-              {autoRunning ? 'REHEARSAL RUNNING...' : 'RUN SYNCED 3X REHEARSAL'}
+              {autoRehearsalRunning ? 'REHEARSAL RUNNING...' : 'RUN SYNCED 3X REHEARSAL'}
             </Button>
           </div>
         </div>
@@ -225,7 +238,7 @@ export function AdminRehearsal({
               variant="danger"
               disabled={busy || testTeamsCount === 0}
               onClick={() => {
-                setAutoRunning(false);
+                onStopAutoRehearsal();
                 void run(() => rpc.adminDeleteTestData());
               }}
             >

@@ -4,6 +4,7 @@ type ButtonVariant = 'primary' | 'secondary' | 'danger' | 'safe';
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
+  size?: 'md' | 'sm';
   fullWidth?: boolean;
   children: ReactNode;
 }
@@ -21,15 +22,20 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
 
 export function Button({
   variant = 'primary',
+  size = 'md',
   fullWidth = false,
   className = '',
   children,
   ...rest
 }: ButtonProps) {
+  const sizeClass =
+    size === 'sm'
+      ? 'min-h-[34px] px-2.5 py-1 text-[11px]'
+      : 'min-h-[48px] px-4 py-2.5 text-xs sm:text-sm';
   return (
     <button
       {...rest}
-      className={`min-h-[48px] px-4 py-2.5 border font-mono-tech text-xs sm:text-sm font-bold uppercase tracking-wider transition-all duration-150 disabled:opacity-35 disabled:cursor-not-allowed active:translate-y-px ${
+      className={`${sizeClass} border font-mono-tech font-bold uppercase tracking-wider transition-all duration-150 disabled:opacity-35 disabled:cursor-not-allowed active:translate-y-px ${
         VARIANT_CLASSES[variant]
       } ${fullWidth ? 'w-full' : ''} ${className}`}
     >

@@ -34,7 +34,7 @@ export function LeaderboardTable({
             const isMine = myTeamId && row.team_id === myTeamId;
             return (
               <div
-                key={`${row.rank}-${row.team_name}`}
+                key={row.team_id || `${row.rank}-${row.team_name}`}
                 className={`px-4 py-2.5 flex items-center justify-between gap-2 text-sm ${
                   isMine
                     ? 'bg-[var(--accent-amber)]/15 border-l-2 border-l-[var(--accent-amber)] text-[var(--text-primary)] font-bold'
@@ -53,6 +53,7 @@ export function LeaderboardTable({
                     }`}
                   >
                     {row.team_name}
+                    {isMine ? ' (YOU)' : ''}
                   </span>
                   {row.is_tied && <Badge tone="amber">TIE</Badge>}
                   {showElimination &&
@@ -76,7 +77,21 @@ export function LeaderboardTable({
                 <span className="w-7 shrink-0 font-mono-tech text-xs tabular-nums text-[var(--accent-amber)]">
                   #{myRow.rank}
                 </span>
-                <span className="truncate">{myRow.team_name} (YOU)</span>
+                <span
+                  className={`truncate ${
+                    showElimination && myRow.eliminated ? 'line-through text-[var(--text-muted)]' : ''
+                  }`}
+                >
+                  {myRow.team_name} (YOU)
+                </span>
+                {myRow.is_tied && <Badge tone="amber">TIE</Badge>}
+                {showElimination &&
+                  myRow.eliminated !== null &&
+                  myRow.eliminated !== undefined && (
+                    <Badge tone={myRow.eliminated ? 'red' : 'green'}>
+                      {myRow.eliminated ? 'ELIMINATED' : 'SAFE'}
+                    </Badge>
+                  )}
               </div>
               <div className="shrink-0 font-mono-tech tabular-nums text-xs">
                 {myRow.points} pts · {formatMs(myRow.total_ms)}

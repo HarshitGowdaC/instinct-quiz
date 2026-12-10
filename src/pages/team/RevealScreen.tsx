@@ -17,6 +17,7 @@ interface RevealScreenProps {
   autoAdvance?: boolean;
   phaseEndsAt?: string | null;
   paused?: boolean;
+  pausedRemainingMs?: number | null;
 }
 
 const OPTIONS: { key: OptionLetter; field: keyof QuestionPayload }[] = [
@@ -39,21 +40,30 @@ export function RevealScreen({
   autoAdvance = false,
   phaseEndsAt,
   paused = false,
+  pausedRemainingMs = null,
 }: RevealScreenProps) {
   const earned = myPoints > 0;
   const [remSec, setRemSec] = useState<number>(() =>
-    Math.ceil(sharedServerClock.getRemainingMs(phaseEndsAt) / 1000)
+    paused && pausedRemainingMs !== null && pausedRemainingMs !== undefined
+      ? Math.max(0, Math.ceil(pausedRemainingMs / 1000))
+      : Math.ceil(sharedServerClock.getRemainingMs(phaseEndsAt) / 1000)
   );
 
   useEffect(() => {
-    if (!autoAdvance || !phaseEndsAt || paused) return;
+    if (paused) {
+      if (pausedRemainingMs !== null && pausedRemainingMs !== undefined) {
+        setRemSec(Math.max(0, Math.ceil(pausedRemainingMs / 1000)));
+      }
+      return;
+    }
+    if (!autoAdvance || !phaseEndsAt) return;
     const update = () => {
       setRemSec(Math.max(0, Math.ceil(sharedServerClock.getRemainingMs(phaseEndsAt) / 1000)));
     };
     update();
     const id = window.setInterval(update, 150);
     return () => window.clearInterval(id);
-  }, [autoAdvance, paused, phaseEndsAt]);
+  }, [autoAdvance, paused, pausedRemainingMs, phaseEndsAt]);
 
   return (
     <div className="space-y-4">

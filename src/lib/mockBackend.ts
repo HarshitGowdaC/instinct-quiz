@@ -4,7 +4,6 @@ import type {
   AdminQuestionDetail,
   AdminTeamRow,
   CurrentQuestionResponse,
-  FinalResultResponse,
   FlowMode,
   FlowPhase,
   GamePhase,
@@ -658,6 +657,10 @@ export const mockRpc = {
         display_no: idx + 1,
         question_no: q.question_no,
         body: q.body,
+        option_a: q.option_a,
+        option_b: q.option_b,
+        option_c: q.option_c,
+        option_d: q.option_d,
         is_void: Boolean(q.is_void),
         selected_option: a?.selected_option ?? null,
         correct_option: q.correct_option,
@@ -699,8 +702,8 @@ export const mockRpc = {
     const myPoints = mine?.points ?? 0;
     const hideSelfPacedPoints =
       db.config.flow_mode === 'self_paced' &&
-      db.config.status !== 'finished' &&
-      !db.config.show_leaderboard_during_round;
+      ((db.config.status !== 'finished' && !db.config.show_leaderboard_during_round) ||
+        (db.config.status === 'finished' && !db.config.results_open && !db.config.final_revealed));
 
     const lockSummary = getActiveLockSummary(db, db.config.current_question_no);
     return {
@@ -1033,28 +1036,6 @@ export const mockRpc = {
     };
   },
 
-  get_final_result(token: string): FinalResultResponse {
-    const db = loadDb();
-    const team = db.teams.find((t) => t.session_token === token && t.status === 'active');
-    if (!team) return { ok: false, error: 'SESSION_REPLACED', server_now: new Date().toISOString() };
-    if (!db.config.final_revealed) {
-      return { ok: false, error: 'NOT_REVEALED', server_now: new Date().toISOString() };
-    }
-    const ans = db.answers.filter((a) => a.team_id === team.id);
-    const points = ans.reduce((s, a) => s + a.points, 0);
-    const totalMs =
-      ans.reduce((s, a) => s + a.response_ms, 0) + Math.max(0, 15 - ans.length) * 60000;
-    return {
-      ok: true,
-      team_name: team.team_name,
-      final_rank: team.final_rank,
-      eliminated: Boolean(team.eliminated),
-      points,
-      total_ms: totalMs,
-      server_now: new Date().toISOString(),
-    };
-  },
-
   get_public_state(): PublicStateResponse {
     const db = loadDb();
     const phase = getPhase(db);
@@ -1078,8 +1059,10 @@ export const mockRpc = {
         });
     }
     const lbPublic =
-      (db.config.flow_mode === 'synced' && (phase === 'closed' || phase === 'finished')) ||
-      (db.config.flow_mode === 'self_paced' && db.config.status === 'finished')
+      (db.config.flow_mode === 'synced' && (phase === 'closed' || db.config.final_revealed)) ||
+      (db.config.flow_mode === 'self_paced' &&
+        db.config.status === 'finished' &&
+        (db.config.results_open || db.config.final_revealed))
         ? computeLeaderboard(db, false)
         : [];
     const missionBoard: MissionBoardRow[] =
@@ -1095,10 +1078,12 @@ export const mockRpc = {
                   ? tp.current_index - 1
                   : 0;
               const entry =
-                db.config.show_leaderboard_during_round || db.config.status === 'finished'
+                db.config.show_leaderboard_during_round ||
+                (db.config.status === 'finished' && (db.config.results_open || db.config.final_revealed))
                   ? lb.find((e) => e.team_id === t.id)
                   : undefined;
               return {
+                team_id: t.id,
                 team_name: t.team_name,
                 status: tp.status,
                 progress,
@@ -1281,6 +1266,7 @@ export const mockRpc = {
     const db = loadDb();
     const now = Date.now();
     if (
+      db.config.flow_mode !== 'synced' ||
       db.config.paused ||
       !db.config.auto_advance ||
       db.config.flow_phase === 'lobby' ||
@@ -1707,8 +1693,12 @@ export const mockRpc = {
   },
 
   admin_reset_event(confirm: string) {
-    if (confirm.trim().toUpperCase() !== 'RESET') return { ok: false, error: 'CONFIRM_REQUIRED' };
     const db = loadDb();
+    const norm = confirm.trim().toUpperCase();
+    const isLive = db.config.status !== 'lobby' || db.config.final_revealed;
+    if (isLive ? norm !== 'RESET' && norm !== 'RESET LIVE EVENT' : norm !== 'RESET') {
+      return { ok: false, error: 'CONFIRM_REQUIRED' };
+    }
     db.answers = [];
     db.team_progress = [];
     db.event_log = [];
@@ -1782,6 +1772,24 @@ export const mockRpc = {
     });
     saveDb(db);
     return { ok: true, created: rows.length };
+  },
+
+  admin_update_team(
+    id: string,
+    teamName: string,
+    members?: string,
+    _college?: string,
+    _phone?: string
+  ) {
+    void _college;
+    void _phone;
+    const db = loadDb();
+    const t = db.teams.find((tm) => tm.id === id);
+    if (!t) return { ok: false, error: 'TEAM_NOT_FOUND' };
+    t.team_name = teamName.trim();
+    t.members = members?.trim() || null;
+    saveDb(db);
+    return { ok: true };
   },
 
   admin_remove_team(id: string) {
@@ -1911,22 +1919,48 @@ export const mockRpc = {
     const q = db.questions.find((item) => item.question_no === questionNo);
     if (!q) return { ok: false, error: 'QUESTION_NOT_FOUND' };
     const opts: OptionLetter[] = ['A', 'B', 'C', 'D'];
+    const durMs = db.config.question_duration_s * 1000;
     let count = 0;
     db.teams
       .filter((t) => t.is_test && t.status === 'active')
       .forEach((t) => {
-        if (db.answers.some((a) => a.team_id === t.id && a.question_no === questionNo)) return;
-        const opt = opts[Math.floor(Math.random() * 4)];
-        const isCorrect = opt === q.correct_option;
-        db.answers.push({
-          team_id: t.id,
-          question_no: questionNo,
-          selected_option: opt,
-          submitted_at: new Date().toISOString(),
-          response_ms: 1000 + Math.floor(Math.random() * 35000),
-          is_correct: isCorrect,
-          points: isCorrect ? 10 : 0,
-        });
+        if (!db.answers.some((a) => a.team_id === t.id && a.question_no === questionNo)) {
+          const opt = opts[Math.floor(Math.random() * 4)];
+          const isCorrect = opt === q.correct_option;
+          const responseMs = 1000 + Math.floor(Math.random() * Math.max(1000, durMs - 2000));
+          db.answers.push({
+            team_id: t.id,
+            question_no: questionNo,
+            selected_option: opt,
+            submitted_at: new Date().toISOString(),
+            response_ms: responseMs,
+            is_correct: isCorrect,
+            is_unanswered: false,
+            points: calculateSpeedPoints({
+              isCorrect,
+              isVoid: Boolean(q.is_void),
+              isUnanswered: false,
+              responseMs,
+              durationMs: durMs,
+              scoringMode: db.config.scoring_mode,
+              basePoints: db.config.base_points,
+              speedBonusMax: db.config.speed_bonus_max,
+            }),
+          });
+        }
+        if (db.config.flow_mode === 'self_paced' && db.config.status === 'question_open') {
+          const tp = ensureProgress(db, t.id);
+          if (questionNo >= 15) {
+            tp.status = 'finished';
+            tp.current_index = 16;
+            tp.finished_at = tp.finished_at ?? new Date().toISOString();
+          } else if (tp.status !== 'finished') {
+            tp.status = 'in_progress';
+            tp.current_index = Math.max(tp.current_index, questionNo + 1);
+            tp.question_started_at = tp.question_started_at ?? new Date().toISOString();
+            tp.question_ends_at = tp.question_ends_at ?? new Date(Date.now() + durMs).toISOString();
+          }
+        }
         count++;
       });
     saveDb(db);

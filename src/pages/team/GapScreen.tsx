@@ -6,22 +6,36 @@ interface GapScreenProps {
   currentQuestionNo: number;
   phaseEndsAt?: string | null;
   paused?: boolean;
+  pausedRemainingMs?: number | null;
 }
 
-export function GapScreen({ currentQuestionNo, phaseEndsAt, paused = false }: GapScreenProps) {
+export function GapScreen({
+  currentQuestionNo,
+  phaseEndsAt,
+  paused = false,
+  pausedRemainingMs = null,
+}: GapScreenProps) {
   const [remSec, setRemSec] = useState<number>(() =>
-    Math.max(1, Math.ceil(sharedServerClock.getRemainingMs(phaseEndsAt) / 1000))
+    paused && pausedRemainingMs !== null && pausedRemainingMs !== undefined
+      ? Math.max(0, Math.ceil(pausedRemainingMs / 1000))
+      : Math.max(1, Math.ceil(sharedServerClock.getRemainingMs(phaseEndsAt) / 1000))
   );
 
   useEffect(() => {
-    if (paused || !phaseEndsAt) return;
+    if (paused) {
+      if (pausedRemainingMs !== null && pausedRemainingMs !== undefined) {
+        setRemSec(Math.max(0, Math.ceil(pausedRemainingMs / 1000)));
+      }
+      return;
+    }
+    if (!phaseEndsAt) return;
     const update = () => {
       setRemSec(Math.max(0, Math.ceil(sharedServerClock.getRemainingMs(phaseEndsAt) / 1000)));
     };
     update();
     const id = window.setInterval(update, 100);
     return () => window.clearInterval(id);
-  }, [paused, phaseEndsAt]);
+  }, [paused, pausedRemainingMs, phaseEndsAt]);
 
   const nextQ = Math.min(15, currentQuestionNo + 1);
   const isFinal = currentQuestionNo >= 15;

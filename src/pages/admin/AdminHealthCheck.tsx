@@ -24,7 +24,7 @@ export function AdminHealthCheck({
 
   const checks = [
     {
-      label: 'Database Schema Version (v10 + RPCs)',
+      label: 'Database Schema Version (v11 + RPCs)',
       ok: dbOk,
       detail: schemaStatus
         ? `v${schemaStatus.version} / v${schemaStatus.required_version}${
@@ -91,6 +91,9 @@ export function AdminHealthCheck({
                   <span>{new Date(err.at).toLocaleTimeString()}</span>
                 </div>
                 <p className="text-[var(--accent-red)] font-bold">{err.message}</p>
+                {err.detail && (
+                  <p className="text-[11px] text-[var(--text-muted)] break-all">{err.detail}</p>
+                )}
               </div>
             ))}
           </div>

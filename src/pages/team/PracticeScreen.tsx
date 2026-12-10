@@ -1,11 +1,13 @@
 import { useState } from 'react';
 import { Badge, Button, OptionCard, Panel, Toast } from '../../components/ui';
+import { formatRpcException, formatTeamError } from '../../lib/errors';
 import { rpc } from '../../lib/rpc';
 import type { OptionLetter, QuestionPayload } from '../../lib/types';
 
 interface PracticeScreenProps {
   token: string;
   question: QuestionPayload;
+  onSessionReplaced: () => void;
 }
 
 const OPTIONS: { key: OptionLetter; field: keyof QuestionPayload }[] = [
@@ -15,18 +17,20 @@ const OPTIONS: { key: OptionLetter; field: keyof QuestionPayload }[] = [
   { key: 'D', field: 'option_d' },
 ];
 
-export function PracticeScreen({ token, question }: PracticeScreenProps) {
+export function PracticeScreen({ token, question, onSessionReplaced }: PracticeScreenProps) {
   const [selected, setSelected] = useState<OptionLetter | null>(null);
   const [result, setResult] = useState<{
     is_correct: boolean;
     correct_option: OptionLetter;
     explanation: string;
   } | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const handleLock = async () => {
     if (!selected) return;
     setBusy(true);
+    setError(null);
     try {
       const res = await rpc.submitPracticeAnswer(token, selected);
       if (res.ok && res.correct_option) {
@@ -35,7 +39,15 @@ export function PracticeScreen({ token, question }: PracticeScreenProps) {
           correct_option: res.correct_option,
           explanation: res.explanation || '',
         });
+      } else if (res.error === 'SESSION_REPLACED') {
+        onSessionReplaced();
+      } else {
+        const f = formatTeamError(res.error, false);
+        setError(f.detail ? `${f.message} (Details: ${f.detail})` : f.message);
       }
+    } catch (err) {
+      const f = formatRpcException(err, 'Failed to submit practice answer.');
+      setError(f.detail ? `${f.message} (Details: ${f.detail})` : f.message);
     } finally {
       setBusy(false);
     }
@@ -61,10 +73,15 @@ export function PracticeScreen({ token, question }: PracticeScreenProps) {
               correct={Boolean(result && result.correct_option === key)}
               dimmed={Boolean(result && result.correct_option !== key && selected !== key)}
               disabled={Boolean(result) || busy}
-              onSelect={() => setSelected(key)}
+              onSelect={() => {
+                setSelected(key);
+                setError(null);
+              }}
             />
           ))}
         </div>
+
+        {error && <Toast tone="red" message={error} />}
 
         {result ? (
           <div className="space-y-2">
