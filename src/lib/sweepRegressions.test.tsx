@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AdminRehearsal } from '../pages/admin/AdminRehearsal';
 import ProjectorScreen from '../pages/screen/ProjectorScreen';
+import { FinishedScreen } from '../pages/team/FinishedScreen';
 import { QuestionScreen } from '../pages/team/QuestionScreen';
+import { TeamApp } from '../pages/team/TeamApp';
 import { RpcRequestError, formatRpcException } from './errors';
 import { mockRpc } from './mockBackend';
 import { rpc } from './rpc';
+import { supabase } from './supabase';
 import { useAutoAdvanceDriver } from './useAutoAdvanceDriver';
 
 function createMemoryStorage() {
@@ -33,6 +37,15 @@ beforeEach(() => {
     value: createMemoryStorage(),
     configurable: true,
   });
+  if (supabase) {
+    const mockChannel = {
+      on: () => mockChannel,
+      subscribe: () => mockChannel,
+      unsubscribe: () => undefined,
+    };
+    vi.spyOn(supabase, 'channel').mockReturnValue(mockChannel as never);
+    vi.spyOn(supabase, 'removeChannel').mockResolvedValue('ok' as never);
+  }
   mockRpc.admin_reset_event('RESET');
 });
 
@@ -339,5 +352,155 @@ describe('total sweep regression suite', () => {
     render(<ProjectorScreen />);
     expect(await screen.findByText('Squad 25')).toBeTruthy();
     expect(await screen.findByText('ELIMINATED', {}, { timeout: 2500 })).toBeTruthy();
+  });
+
+  it('BUG-042: FinishedScreen hides score before reveal when points is null', () => {
+    render(
+      <FinishedScreen
+        finalRevealed={false}
+        teamName="Alpha Squad"
+        finalRank={null}
+        eliminated={false}
+        points={null}
+      />
+    );
+    expect(screen.getByText(/UNIT: Alpha Squad/i)).toBeTruthy();
+    expect(screen.queryByText(/SCORE: 0 PTS/i)).toBeNull();
+  });
+
+  it('BUG-043: TeamApp ignores stale out-of-order getCurrentQuestion responses after advancing', async () => {
+    vi.useFakeTimers();
+    localStorage.setItem('the_instinct_team_token', 'tok-race');
+    vi.spyOn(rpc, 'teamHeartbeat').mockResolvedValue({
+      ok: true,
+      server_now: new Date().toISOString(),
+    });
+    vi.spyOn(rpc, 'getLeaderboard').mockResolvedValue({
+      ok: true,
+      hidden: true,
+      top: [],
+      mine: null,
+      server_now: new Date().toISOString(),
+    });
+
+    let resolveStaleQ1!: (val: Awaited<ReturnType<typeof rpc.getCurrentQuestion>>) => void;
+    const staleQ1Promise = new Promise<Awaited<ReturnType<typeof rpc.getCurrentQuestion>>>((res) => {
+      resolveStaleQ1 = res;
+    });
+
+    const getStateSpy = vi
+      .spyOn(rpc, 'getState')
+      .mockResolvedValueOnce({
+        ok: true,
+        flow_mode: 'self_paced',
+        phase: 'open',
+        flow_phase: 'open',
+        team_status: 'in_progress',
+        team_index: 1,
+        current_question_no: 0,
+        question_ends_at: new Date(Date.now() + 60_000).toISOString(),
+        question_duration_s: 60,
+        paused: false,
+        results_open: false,
+        final_revealed: false,
+        team_name: 'Alpha Squad',
+        server_now: new Date().toISOString(),
+      })
+      .mockResolvedValue({
+        ok: true,
+        flow_mode: 'self_paced',
+        phase: 'open',
+        flow_phase: 'open',
+        team_status: 'in_progress',
+        team_index: 2,
+        current_question_no: 0,
+        question_ends_at: new Date(Date.now() + 60_000).toISOString(),
+        question_duration_s: 60,
+        paused: false,
+        results_open: false,
+        final_revealed: false,
+        team_name: 'Alpha Squad',
+        server_now: new Date().toISOString(),
+      });
+
+    const getQSpy = vi
+      .spyOn(rpc, 'getCurrentQuestion')
+      .mockImplementationOnce(() => staleQ1Promise)
+      .mockResolvedValue({
+        ok: true,
+        phase: 'open',
+        server_now: new Date().toISOString(),
+        question: {
+          question_no: 7,
+          display_no: 2,
+          body: 'FRESH QUESTION BODY TWO',
+          option_a: 'Opt A',
+          option_b: 'Opt B',
+          option_c: 'Opt C',
+          option_d: 'Opt D',
+        },
+      });
+
+    render(<TeamApp />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(getQSpy).toHaveBeenCalledTimes(1);
+
+    // Advance to trigger second getState poll -> Q2 loads first
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5200);
+    });
+    expect(getStateSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('FRESH QUESTION BODY TWO')).toBeTruthy();
+
+    // Now resolve the stale Q1 request late
+    await act(async () => {
+      resolveStaleQ1({
+        ok: true,
+        phase: 'open',
+        server_now: new Date().toISOString(),
+        question: {
+          question_no: 3,
+          display_no: 1,
+          body: 'STALE QUESTION BODY ONE',
+          option_a: 'Old A',
+          option_b: 'Old B',
+          option_c: 'Old C',
+          option_d: 'Old D',
+        },
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText('FRESH QUESTION BODY TWO')).toBeTruthy();
+    expect(screen.queryByText('STALE QUESTION BODY ONE')).toBeNull();
+  });
+
+  it('BUG-044 & BUG-045: duration_s locks after start, rehearsal buttons disable outside lobby, and reset restores defaults', () => {
+    expect(mockRpc.admin_set_option({ duration_s: 5 }).error).toBe('INVALID_DURATION');
+    expect(mockRpc.admin_set_option({ duration_s: 30 }).ok).toBe(true);
+    mockRpc.admin_start_round();
+    expect(mockRpc.admin_set_option({ duration_s: 45 }).error).toBe('ROUND_ALREADY_STARTED');
+
+    render(
+      <AdminRehearsal
+        eventStatus="question_open"
+        currentQuestionNo={1}
+        testTeamsCount={0}
+        autoRehearsalRunning={false}
+        onStartAutoRehearsal={vi.fn()}
+        onStopAutoRehearsal={vi.fn()}
+        onRefresh={async () => undefined}
+      />
+    );
+    const spBtn = screen.getByRole('button', { name: 'RUN FULL SELF-PACED REHEARSAL' }) as HTMLButtonElement;
+    const syncBtn = screen.getByRole('button', { name: 'RUN SYNCED 3X REHEARSAL' }) as HTMLButtonElement;
+    expect(spBtn.disabled).toBe(true);
+    expect(syncBtn.disabled).toBe(true);
+
+    mockRpc.admin_set_pause(true);
+    expect(mockRpc.admin_reset_event('RESET').ok).toBe(true);
+    expect(mockRpc.get_public_state().question_duration_s).toBe(60);
   });
 });

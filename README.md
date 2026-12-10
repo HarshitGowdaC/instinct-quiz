@@ -45,13 +45,10 @@ Designed for 40–80 teams (150+ simultaneous connections) on mobile devices ove
 > **Note:** Supabase CLI and Docker were not installed in the build environment, so migrations and `supabase/tests/security_and_scoring.sql` have not been executed against a local Docker Postgres instance. Review and run them in your Supabase SQL Editor before the event.
 
 1. Open your Supabase project → **SQL Editor**.
-2. Run `supabase/migrations/0001_schema_and_functions.sql` (creates tables, constraints, indexes, RLS policies, revokes, Realtime publication for `config`, and all RPC functions).
-3. Run `supabase/migrations/0002_seed_questions.sql` (seeds all 15 crisis questions and answer keys).
-4. Run `supabase/migrations/0003_public_option_counts.sql` (adds `option_counts` to `get_public_state()` when a question is closed, powering the projector's response distribution chart).
-5. Run `supabase/migrations/0004_auto_advance.sql` (adds automatic question flow: `advance_event()`, 20s active-team early close, `admin_start_round()`, `admin_set_pause()`, `admin_update_flow_settings()`, `admin_skip_to_next()`, and optional `pg_cron` backup schedule if `pg_cron` is enabled).
-6. Run `supabase/migrations/0005_reset_complete.sql` and `supabase/migrations/0006_safeupdate_where_clauses.sql` (fixes Supabase `pg-safeupdate` by adding explicit `WHERE` clauses to every `DELETE` and `UPDATE` in `admin_reset_event()` and `admin_import_questions()`, clears `answers` + `event_log` + `login_attempts` + team results, and resets all flow state cleanly to `lobby`).
-7. Run `supabase/migrations/0007_self_paced_and_speed_scoring.sql` (adds dynamic SQL speed-based scoring `500–1000 pts`, `self_paced` flow mode, `team_progress`, `team_begin_mission()`, `team_advance()`, `get_round_review()`, per-team shuffled question order, Mission Board projector, and `admin_void_question()`).
-8. Optionally run `supabase/tests/security_and_scoring.sql` in the SQL Editor (wrapped in `BEGIN ... ROLLBACK`) to verify RLS revokes, duplicate-answer idempotency, late-submission rejection, tie-breaking, elimination counts, auto-advance, and self-paced + speed scoring.
+2. Run **`supabase/consolidated/run_all.sql`** (the single idempotent script consolidating migrations `0001` through `0013` up to Schema Version `13` — safe to run on an empty, partially migrated, or existing database without losing user data).
+   - Individual incremental migrations remain in `supabase/migrations/0001_schema_and_functions.sql` through `0013_final_sweep_fixes.sql` for auditability.
+   - If the `pg_cron` extension is enabled, `advance_event()` is optionally scheduled every 5 seconds as a backup driver for `synced` mode; the app does not depend on `pg_cron` because clients drive phase transitions safely.
+3. Optionally run `supabase/tests/security_and_scoring.sql` in the SQL Editor (wrapped in `BEGIN ... ROLLBACK`) to verify RLS revokes, duplicate-answer idempotency, late-submission rejection, tie-breaking, elimination counts, auto-advance, self-paced + speed scoring, pause/resume, `pg-safeupdate` resets, and duration locks.
 
 ---
 
@@ -91,7 +88,7 @@ Editing is automatically blocked once Question 1 has been opened.
 
 ## Design Decisions (Where Spec Was Silent)
 
-- **Tie-breaking & rank numbering:** `compute_leaderboard_rows` orders by `points DESC, total_ms ASC, team_name ASC, id ASC` using `row_number()` so ranks `1..N` are always contiguous, while `admin_get_dashboard()` explicitly checks for identical `points` and `total_ms` at the elimination boundary and surfaces a manual override UI.
+- **Tie-breaking & rank numbering:** `compute_leaderboard_rows` orders by `points DESC, total_ms ASC` without silently breaking identical-score/identical-time ties by team name; identical rows share a visible `TIE` marker, and the admin dashboard checks the elimination cutoff boundary for ties and surfaces manual override / audience tiebreaker controls (see `docs/DECISIONS.md`).
 - **Session activity window:** Both `teams_joined` count and the takeover prompt use `last_seen_at > now() - interval '45 seconds'`, matching the 10-second heartbeat and 45-second dead-device threshold.
 - **Leaderboard cache:** `get_cached_leaderboard` caches the computed JSONB leaderboard for 1 second in `leaderboard_cache` and force-refreshes on `admin_open_question`, `admin_end_question`, `admin_finish`, and team removals/overrides.
 - **CSP in `index.html`:** Allows `'self'` scripts and `https://*.supabase.co` / `wss://*.supabase.co` connections; `style-src 'unsafe-inline'` is retained for Vite/Tailwind runtime styles.
@@ -119,8 +116,8 @@ Editing is automatically blocked once Question 1 has been opened.
 4. `vercel.json` automatically configures SPA rewrites (`/admin`, `/screen` work on refresh), immutable caching on `/assets/*`, and strict security headers (`Content-Security-Policy`, `X-Content-Type-Options`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`).
 
 ### Deploy Checklist
-- [ ] Migrations `0001`, `0002`, and `0003` applied to Supabase.
-- [ ] Admin user UUID inserted into `public.admin_users`.
+- [ ] `supabase/consolidated/run_all.sql` applied in Supabase SQL Editor (`schema_version = 13`).
+- [ ] Admin user UUID inserted into `public.admin_users` / `public.staff_users`.
 - [ ] `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` set in Vercel (no service-role key).
 - [ ] Verified `/`, `/admin`, and `/screen` load and refresh cleanly on the deployed Vercel URL.
 - [ ] Verified `/?mock=1` is ignored on the deployed production URL.
@@ -130,20 +127,14 @@ Editing is automatically blocked once Question 1 has been opened.
 ## Event-Day Checklist
 
 - [ ] **Supabase Plan:** Use a Supabase plan that supports **at least 200 concurrent Realtime connections** for event day (Pro plan or higher recommended for 80 teams + projector + admin).
-- [ ] **Full Rehearsal:** Run a full rehearsal using `/admin` → **REHEARSAL** (spawn test teams, open questions, simulate answers, finish, reveal, then **DELETE TEST DATA** and **RESET EVENT**).
-- [ ] **Pre-Event Health Check:** Open `/admin` → **HEALTH CHECK** and confirm all 5 items are green (`PASS`).
+- [ ] **Full Rehearsal:** Run a full rehearsal using `/admin` → **REHEARSAL** (run self-paced or synced 3x rehearsal, finish, reveal, then **DELETE TEST DATA** and **RESET EVENT** — reset restores `60s` question duration and `20m` window defaults).
+- [ ] **Pre-Event Health Check:** Open `/admin` → **HEALTH CHECK** and confirm all checks are green (`PASS`, including Schema v13).
 - [ ] **Print Codes:** Print and cut team code cards from `/admin` → **PRINT CODES**.
 - [ ] **Projector Setup:** Open `/screen` in full-screen mode (`F11`) on the hall projector.
 - [ ] **Mid-Event Backups:** Use **LEADERBOARD CSV**, **ANSWERS CSV**, and **EVENT LOG CSV** on `/admin` anytime for offline backups.
 
 ---
 
-## Acceptance Checklist
+## Verification Summary
 
-- [x] **Unit & Build Verification:** `npx tsc --noEmit`, `npm run lint`, `npm test` (8 Vitest tests for server-time offset, median, clock skew, and CSV parsing/formula escaping), and `npm run build` all pass.
-- [x] **Supabase unconfigured guard:** Verified in browser that missing `.env` renders `"Supabase is not configured"` cleanly without crashing.
-- [x] **Team login, question, lock, reveal, admin controls, projector (mock mode):** Verified in browser via `?mock=1` end-to-end walkthrough (see walkthrough artifact).
-- [x] **360 px mobile layout:** Verified at 360 px viewport width with no horizontal overflow.
-- [ ] **Live Supabase RLS & anon query isolation (`question_keys`, `answers`, `teams`):** NOT VERIFIED against live Supabase/Docker Postgres (SQL test provided in `supabase/tests/security_and_scoring.sql`).
-- [ ] **Duplicate `submit_answer` & post-deadline `grace_ms` rejection in Postgres:** NOT VERIFIED against live Postgres (implemented in `0001_schema_and_functions.sql` and covered in `security_and_scoring.sql`).
-- [ ] **80 simulated teams answering within 2 seconds load test:** NOT VERIFIED against live Supabase instance.
+- See `docs/SWEEP_REPORT.md` and `docs/BUG_LEDGER.md` for full Pass A–L verification evidence, bundle sizes, unit/load benchmarks, and items pending `run_all.sql` execution in the live Supabase SQL Editor.

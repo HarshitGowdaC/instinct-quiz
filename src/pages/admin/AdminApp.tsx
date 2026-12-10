@@ -253,6 +253,8 @@ export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
                     ? ` · Missing RPCs: ${effectiveSchema.missing_rpcs.join(', ')}`
                     : ''
                 }`
+              : schemaError?.startsWith('Database is out of date')
+              ? schemaError.replace(/^Database is out of date\. Run supabase\/consolidated\/run_all\.sql\s*/i, 'Details: ') || 'Schema status RPC missing in Supabase.'
               : schemaError}
           </p>
         </div>
@@ -427,6 +429,7 @@ export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
           )}
           {tab === 'rehearsal' && role === 'admin' && (
             <AdminRehearsal
+              eventStatus={dashboard.config.status}
               currentQuestionNo={dashboard.config.current_question_no}
               testTeamsCount={dashboard.teams.filter((t) => t.is_test).length}
               autoRehearsalRunning={autoRehearsalRunning}

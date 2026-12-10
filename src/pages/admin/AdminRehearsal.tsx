@@ -4,6 +4,7 @@ import { formatRpcException } from '../../lib/errors';
 import { rpc } from '../../lib/rpc';
 
 interface AdminRehearsalProps {
+  eventStatus: 'lobby' | 'question_open' | 'finished';
   currentQuestionNo: number;
   testTeamsCount: number;
   autoRehearsalRunning: boolean;
@@ -13,6 +14,7 @@ interface AdminRehearsalProps {
 }
 
 export function AdminRehearsal({
+  eventStatus,
   currentQuestionNo,
   testTeamsCount,
   autoRehearsalRunning,
@@ -60,7 +62,13 @@ export function AdminRehearsal({
     }
   };
 
+  const isLobby = eventStatus === 'lobby';
+
   const handleStart3xRehearsal = async () => {
+    if (!isLobby) {
+      setMsg({ tone: 'red', text: 'Reset event to LOBBY first before starting a rehearsal.' });
+      return;
+    }
     setBusy(true);
     setMsg(null);
     try {
@@ -104,6 +112,10 @@ export function AdminRehearsal({
   };
 
   const handleStartSelfPacedRehearsal = async () => {
+    if (!isLobby) {
+      setMsg({ tone: 'red', text: 'Reset event to LOBBY first before starting a rehearsal.' });
+      return;
+    }
     setBusy(true);
     setMsg(null);
     try {
@@ -168,12 +180,13 @@ export function AdminRehearsal({
             </p>
             <p className="text-xs text-[var(--text-muted)]">
               Spawns test teams, sets 15s/3s/2s timings, starts Q1, and simulates answers for Q1–Q15.
+              {!isLobby ? ' (Reset event to LOBBY first to enable.)' : ''}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button
               type="button"
-              disabled={busy || autoRehearsalRunning}
+              disabled={busy || autoRehearsalRunning || !isLobby}
               onClick={() => void handleStartSelfPacedRehearsal()}
             >
               RUN FULL SELF-PACED REHEARSAL
@@ -181,7 +194,7 @@ export function AdminRehearsal({
             <Button
               type="button"
               variant="secondary"
-              disabled={busy || autoRehearsalRunning}
+              disabled={busy || autoRehearsalRunning || !isLobby}
               onClick={() => void handleStart3xRehearsal()}
             >
               {autoRehearsalRunning ? 'REHEARSAL RUNNING...' : 'RUN SYNCED 3X REHEARSAL'}

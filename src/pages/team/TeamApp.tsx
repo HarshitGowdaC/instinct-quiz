@@ -154,6 +154,7 @@ export function TeamApp() {
         const qTimer = window.setTimeout(async () => {
           try {
             const qRes = await rpc.getCurrentQuestion(token);
+            if (lastFetchedQKey.current !== qKey) return;
             if (qRes.ok) {
               setQuestionData(qRes);
               setQuestionError(null);
@@ -175,6 +176,7 @@ export function TeamApp() {
               setQuestionError(formatTeamError(qRes.error, false));
             }
           } catch (err) {
+            if (lastFetchedQKey.current !== qKey) return;
             lastFetchedQKey.current = '';
             setQuestionError(formatRpcException(err, 'Failed to load scenario.'));
           }
@@ -589,7 +591,11 @@ export function TeamApp() {
             teamName={state.team_name || 'TEAM'}
             flowMode="self_paced"
             displayNo={state.team_index}
-            question={questionData?.question ?? null}
+            question={
+              questionData?.question?.display_no === state.team_index
+                ? questionData?.question ?? null
+                : null
+            }
             endsAt={state.question_ends_at}
             durationS={state.question_duration_s ?? 60}
             graceMs={state.grace_ms ?? 1500}
@@ -644,7 +650,11 @@ export function TeamApp() {
             key={`sync:${state.current_question_no ?? 0}`}
             token={token}
             teamName={state.team_name || 'TEAM'}
-            question={questionData?.question ?? null}
+            question={
+              questionData?.question?.question_no === state.current_question_no
+                ? questionData?.question ?? null
+                : null
+            }
             endsAt={state.question_ends_at}
             durationS={state.question_duration_s ?? 60}
             graceMs={state.grace_ms ?? 1500}
@@ -702,7 +712,7 @@ export function TeamApp() {
           teamName={state.team_name || 'TEAM'}
           finalRank={state.final_result?.final_rank ?? state.my_rank ?? null}
           eliminated={Boolean(state.final_result?.eliminated)}
-          points={state.final_result?.points ?? state.my_points ?? 0}
+          points={state.final_result?.points ?? state.my_points ?? null}
         />
       )}
     </EmergencyShell>

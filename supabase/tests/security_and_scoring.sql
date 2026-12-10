@@ -296,6 +296,16 @@ begin
   assert (public.admin_purge_event_data('PURGE')->>'ok')::boolean = true, 'admin_purge_event_data must succeed';
   assert (select count(*) from public.team_progress) = 0, 'team_progress must be empty after purge';
   assert (select count(*) from public.teams) = 0, 'teams must be empty after purge';
+
+  -- 13. Final sweep guards: duration locked after round start & reset restores default timings
+  perform public.admin_set_option(null, null, 15, null);
+  perform public.admin_start_round();
+  assert (public.admin_set_option(null, null, 45, null)->>'error') = 'ROUND_ALREADY_STARTED', 'Duration must be locked once round starts';
+  perform public.admin_set_pause(true);
+  assert (public.admin_reset_event('RESET')->>'ok')::boolean = true, 'Paused reset must succeed in Sec 13';
+  assert (select question_duration_s from public.config where id = 1) = 60, 'Reset must restore default 60s duration';
+  assert (select round_window_minutes from public.config where id = 1) = 20, 'Reset must restore default 20m window';
+  assert (select transition_ms from public.config where id = 1) = 1500, 'Reset must restore default 1500ms transition';
 end $$;
 
 rollback;

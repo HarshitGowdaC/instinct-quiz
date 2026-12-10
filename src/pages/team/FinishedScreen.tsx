@@ -5,7 +5,7 @@ interface FinishedScreenProps {
   teamName: string;
   finalRank: number | null;
   eliminated: boolean;
-  points: number;
+  points: number | null;
 }
 
 export function FinishedScreen({
@@ -24,7 +24,8 @@ export function FinishedScreen({
             Quiz complete. Results are being verified. Please wait.
           </h1>
           <p className="font-mono-tech text-xs text-[var(--text-muted)] uppercase">
-            UNIT: {teamName} · SCORE: {points} PTS
+            UNIT: {teamName}
+            {points !== null ? ` · SCORE: ${points} PTS` : ''}
           </p>
         </div>
       </Panel>
@@ -58,7 +59,7 @@ export function FinishedScreen({
 
       <div className="grid grid-cols-2 gap-4 border-t border-current/25 pt-4">
         <Stat label="FINAL RANK" value={`#${finalRank ?? '-'}`} />
-        <Stat label="TOTAL POINTS" value={points} accent={eliminated ? 'red' : 'green'} />
+        <Stat label="TOTAL POINTS" value={points ?? 0} accent={eliminated ? 'red' : 'green'} />
       </div>
     </div>
   );

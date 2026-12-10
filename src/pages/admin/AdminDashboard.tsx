@@ -111,6 +111,10 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
       case 'PAUSE_OR_FINISH_REQUIRED':
         return 'Pause or finish the live event before resetting.';
       case 'ALREADY_STARTED':
+      case 'ALREADY_REVEALED':
+        return 'Eliminations have already been revealed.';
+      case 'INVALID_DURATION':
+        return 'Question duration must be between 10 and 600 seconds.';
       case 'ROUND_ALREADY_STARTED':
         return 'Round has already started; setting is locked.';
       case 'ROUND_NOT_ACTIVE':
@@ -1043,23 +1047,28 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
             )}
 
             <div className="flex items-center justify-between gap-2 font-mono-tech text-xs pt-1 border-t border-[var(--border-hairline)]">
-              <span>DURATION / ELIM</span>
+              <span title={!isLobbyStart ? 'Duration is locked after round start to preserve speed scoring fairness.' : undefined}>
+                DURATION (s) / ELIM
+              </span>
               <div className="flex gap-1.5">
                 <input
                   type="number"
                   min={10}
                   max={600}
+                  disabled={!isLobbyStart || busy}
+                  title={!isLobbyStart ? 'Duration locked after round starts' : 'Question duration in seconds (10-600)'}
                   value={durationInput}
                   onChange={(e) => setDurationInput(Number(e.target.value))}
-                  className="w-16 border border-[var(--border-hairline)] bg-[var(--bg-console)] px-2 py-1 text-xs"
+                  className="w-16 border border-[var(--border-hairline)] bg-[var(--bg-console)] px-2 py-1 text-xs disabled:opacity-50"
                 />
                 <input
                   type="number"
                   min={0}
                   max={100}
+                  disabled={config.final_revealed || busy}
                   value={elimInput}
                   onChange={(e) => setElimInput(Number(e.target.value))}
-                  className="w-14 border border-[var(--border-hairline)] bg-[var(--bg-console)] px-2 py-1 text-xs"
+                  className="w-14 border border-[var(--border-hairline)] bg-[var(--bg-console)] px-2 py-1 text-xs disabled:opacity-50"
                 />
                 <Button
                   type="button"
@@ -1070,7 +1079,7 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                     void runAction(
                       () =>
                         rpc.adminSetOption({
-                          duration_s: durationInput,
+                          duration_s: isLobbyStart ? durationInput : undefined,
                           eliminate_count: elimInput,
                         }),
                       'Duration & eliminate count saved.'

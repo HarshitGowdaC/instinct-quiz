@@ -1718,6 +1718,29 @@ export const mockRpc = {
     eliminate_count?: number;
   }) {
     const db = loadDb();
+    if (
+      opts.duration_s !== undefined &&
+      (!Number.isFinite(opts.duration_s) || opts.duration_s < 10 || opts.duration_s > 600)
+    ) {
+      return { ok: false, error: 'INVALID_DURATION' };
+    }
+    if (
+      opts.duration_s !== undefined &&
+      opts.duration_s !== db.config.question_duration_s &&
+      db.config.status !== 'lobby'
+    ) {
+      return { ok: false, error: 'ROUND_ALREADY_STARTED' };
+    }
+    if (opts.eliminate_count !== undefined && opts.eliminate_count < 0) {
+      return { ok: false, error: 'INVALID_ELIMINATE_COUNT' };
+    }
+    if (
+      opts.eliminate_count !== undefined &&
+      opts.eliminate_count !== db.config.eliminate_count &&
+      db.config.final_revealed
+    ) {
+      return { ok: false, error: 'ALREADY_REVEALED' };
+    }
     if (opts.show_leaderboard !== undefined)
       db.config.show_leaderboard_to_teams = opts.show_leaderboard;
     if (opts.auto_lock !== undefined) db.config.auto_lock_on_timeout = opts.auto_lock;
@@ -1758,6 +1781,9 @@ export const mockRpc = {
     db.config.paused_remaining_ms = null;
     db.config.final_revealed = false;
     db.config.results_open = false;
+    db.config.question_duration_s = 60;
+    db.config.round_window_minutes = 20;
+    db.config.transition_ms = 1500;
     db.config.auto_advance = true;
     db.config.reveal_seconds = 8;
     db.config.gap_seconds = 4;

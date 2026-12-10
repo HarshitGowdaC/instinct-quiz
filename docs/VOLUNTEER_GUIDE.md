@@ -12,7 +12,7 @@ Keep this sheet with you in the hall.
 - If a phone dies, open the URL on another phone in the same team and enter their code:
   - If the old phone was off for >45 seconds, the new phone logs in immediately.
   - If the old phone was active within 45 seconds, the screen asks: **"Your team is open on another device. Take over?"** → Tap **YES, TAKE OVER**.
-  - If they are still stuck, ask the host at `/admin` to click **RESET LOCK** for that team.
+  - If they are still stuck (or exceed the 3-takeovers-per-2-minutes safety limit), sign in as a volunteer/host at `/admin` → **TEAMS** and click **RELEASE SESSION** for that team.
 
 ## 3. During the Round
 - In **Self-Paced** mode, teams tap **BEGIN MISSION** once the host starts the round, then answer 15 scenarios in their own randomized order.
