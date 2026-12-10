@@ -116,6 +116,24 @@ async function main() {
     adminBlockedAll ? 'All 6 sampled admin_* RPCs rejected' : 'Admin RPC succeeded as anon!'
   );
 
+  // 1c. SCHEMA: Check consolidated migration version & required RPCs
+  const schemaRes = await supabase.rpc('get_schema_status');
+  if (schemaRes.error || !schemaRes.data) {
+    record(
+      'SCHEMA-1: Database schema version check',
+      'FAIL',
+      schemaRes.error?.message || 'get_schema_status missing (run supabase/consolidated/run_all.sql)'
+    );
+  } else {
+    const ver = Number(schemaRes.data.version ?? 0);
+    const missing = Array.isArray(schemaRes.data.missing_rpcs) ? schemaRes.data.missing_rpcs : [];
+    record(
+      'SCHEMA-1: Database schema version check',
+      ver >= 10 && missing.length === 0 ? 'PASS' : 'FAIL',
+      `version=${ver}, missing_rpcs=${missing.length === 0 ? 'none' : missing.join(',')}`
+    );
+  }
+
   // 2. SESSIONS: bad code, active elsewhere, takeover, old token replaced
   const badLogin = await supabase.rpc('team_login', { p_code: 'BAD999', p_takeover: false });
   record(

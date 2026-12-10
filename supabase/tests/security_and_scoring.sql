@@ -217,6 +217,38 @@ begin
     assert (v_q ? 'correct_option') = false, 'self_paced get_current_question must not leak correct_option';
     assert (v_q ? 'explanation') = false, 'self_paced get_current_question must not leak explanation';
   end;
+
+  -- 7. Seeded Answer Key Verification (Q1..Q15 + Practice Q0)
+  declare
+    v_expected text[] := array['C','A','D','B','C','A','B','D','C','A','B','D','A','B','C'];
+    v_i int;
+    v_key text;
+  begin
+    for v_i in 1..15 loop
+      select correct_option into v_key from public.question_keys where question_no = v_i;
+      assert v_key = v_expected[v_i], format('Q%s key mismatch: got %s expected %s', v_i, v_key, v_expected[v_i]);
+    end loop;
+    select correct_option into v_key from public.question_keys where question_no = 0;
+    assert v_key = 'B', 'Practice Q0 key must be B';
+  end;
+
+  -- 8. Volunteer Role Restriction Check (0009_final_complete.sql)
+  insert into auth.users (id, email)
+  values ('88888888-8888-8888-8888-888888888888', 'test-volunteer@example.com')
+  on conflict (id) do nothing;
+
+  insert into public.staff_users (user_id, email, role, active)
+  values ('88888888-8888-8888-8888-888888888888', 'test-volunteer@example.com', 'volunteer', true)
+  on conflict (user_id) do update set role = 'volunteer', active = true;
+
+  perform set_config('request.jwt.claim.sub', '88888888-8888-8888-8888-888888888888', true);
+  assert (public.admin_reset_event('RESET')->>'error') = 'UNAUTHORIZED', 'Volunteer must not reset event';
+  assert (public.admin_void_question(1, 'exclude', 'test')->>'error') = 'UNAUTHORIZED', 'Volunteer must not void question';
+
+  -- Restore admin context for purge check
+  perform set_config('request.jwt.claim.sub', '99999999-9999-9999-9999-999999999999', true);
+  assert (public.admin_purge_event_data('PURGE')->>'ok')::boolean = true, 'admin_purge_event_data must succeed';
+  assert (select count(*) from public.team_progress) = 0, 'team_progress must be empty after purge';
 end $$;
 
 rollback;
