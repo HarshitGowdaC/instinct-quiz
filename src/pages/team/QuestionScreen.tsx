@@ -16,6 +16,9 @@ interface QuestionScreenProps {
   graceMs: number;
   autoLockOnTimeout: boolean;
   serverLockedOption: OptionLetter | null;
+  serverHasLocked?: boolean;
+  onForfeitWarning?: (message: string) => void;
+  onForfeitRecorded?: () => void;
   connected: boolean;
   latencyMs?: number | null;
   paused?: boolean;
@@ -44,6 +47,9 @@ export function QuestionScreen({
   graceMs,
   autoLockOnTimeout,
   serverLockedOption,
+  serverHasLocked = false,
+  onForfeitWarning,
+  onForfeitRecorded,
   connected,
   latencyMs = null,
   paused = false,
@@ -55,6 +61,9 @@ export function QuestionScreen({
 }: QuestionScreenProps) {
   const [selected, setSelected] = useState<OptionLetter | null>(serverLockedOption);
   const [lockedOption, setLockedOption] = useState<OptionLetter | null>(serverLockedOption);
+  const [forfeiting, setForfeiting] = useState(false);
+  const [privacyShield, setPrivacyShield] = useState(false);
+  const forfeitRef = useRef<'pending' | 'sending' | 'done' | null>(null);
   const [sending, setSending] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [expired, setExpired] = useState<boolean>(() =>
@@ -94,19 +103,20 @@ export function QuestionScreen({
 
   const attemptSubmit = useCallback(
     async (opt: OptionLetter, attempt = 0) => {
-      if (!question || paused) return;
+      if (!question || paused || forfeitRef.current) return;
       setSending(true);
       setStatusMsg('Transmitting lock to server...');
 
       try {
         const res = await rpc.submitAnswer(token, question.question_no, opt);
         if (res.ok && (res.status === 'LOCKED' || res.status === 'ALREADY_LOCKED')) {
-          const finalOpt = res.option ?? opt;
+          const finalOpt = res.option ?? null;
           setLockedOption(finalOpt);
           setSelected(finalOpt);
           setSending(false);
           setStatusMsg(null);
-          onLocked(finalOpt, res.all_active_locked);
+          if (finalOpt) onLocked(finalOpt, res.all_active_locked);
+          else onForfeitRecorded?.();
           return;
         }
 
@@ -154,8 +164,74 @@ export function QuestionScreen({
         }
       }
     },
-    [endsAt, graceMs, onLocked, onSessionReplaced, paused, question, token]
+    [endsAt, graceMs, onForfeitRecorded, onLocked, onSessionReplaced, paused, question, token]
   );
+
+  useEffect(() => {
+    if (!question || !onForfeitWarning) return;
+    const cover = () => setPrivacyShield(true);
+    const restore = () => setPrivacyShield(document.visibilityState === 'hidden');
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') cover();
+      else setPrivacyShield(!document.hasFocus());
+    };
+    window.addEventListener('blur', cover);
+    window.addEventListener('focus', restore);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('blur', cover);
+      window.removeEventListener('focus', restore);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [onForfeitWarning, question]);
+
+  useEffect(() => {
+    if (!question || !onForfeitWarning || !onForfeitRecorded) return;
+    const submitForfeit = async () => {
+      if (forfeitRef.current !== 'pending' || paused) return;
+      forfeitRef.current = 'sending';
+      try {
+        const result = await rpc.submitAnswer(token, question.question_no, 'SKIP');
+        if (result.error === 'SESSION_REPLACED') onSessionReplaced();
+        if (result.error === 'PAUSED' || result.error === 'RATE_LIMITED') {
+          forfeitRef.current = 'pending';
+          return;
+        }
+        forfeitRef.current = 'done';
+        if (result.ok && result.option) {
+          onForfeitWarning('You left the quiz. Your answer had already been locked.');
+        } else if (result.ok) {
+          onForfeitWarning('You left the quiz. This question was skipped.');
+        } else {
+          onForfeitWarning('You left the quiz. The question is no longer available to answer.');
+        }
+        onForfeitRecorded();
+      } catch {
+        forfeitRef.current = 'pending';
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        if (paused || expired || serverHasLocked || lockedOption || forfeitRef.current) return;
+        forfeitRef.current = 'pending';
+        setForfeiting(true);
+        onForfeitWarning('You left the quiz. Your current question is being skipped.');
+      }
+      void submitForfeit();
+    };
+    const retryWhenOnline = () => void submitForfeit();
+    if (document.visibilityState === 'visible') void submitForfeit();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('online', retryWhenOnline);
+    const retryTimer = forfeiting ? window.setInterval(() => {
+      if (document.visibilityState === 'visible') void submitForfeit();
+    }, 2000) : undefined;
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('online', retryWhenOnline);
+      window.clearInterval(retryTimer);
+    };
+  }, [expired, forfeiting, lockedOption, onForfeitRecorded, onForfeitWarning, onSessionReplaced, paused, question, serverHasLocked, token]);
 
   const handleExpire = useCallback(() => {
     setExpired(true);
@@ -182,13 +258,16 @@ export function QuestionScreen({
     );
   }
 
-  const isLocked = lockedOption !== null;
-  const inputsDisabled = isLocked || sending || expired || paused;
+  const isLocked = serverHasLocked || lockedOption !== null;
+  const inputsDisabled = isLocked || sending || expired || paused || forfeiting || privacyShield;
 
   const shownNumber = displayNo ?? question.display_no ?? question.question_no;
 
   return (
     <div className="space-y-3 pb-20">
+      {privacyShield && (
+        <div aria-hidden="true" className="fixed inset-0 z-[100] bg-black" data-testid="quiz-privacy-shield" />
+      )}
       <div className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-3.5 py-2 flex items-center justify-between gap-2 font-mono-tech text-[11px] uppercase tracking-wider">
         <span className="truncate font-bold text-[var(--text-primary)]">{teamName}</span>
         <span className="font-bold text-[var(--accent-amber)] shrink-0">
@@ -229,7 +308,12 @@ export function QuestionScreen({
         />
       </Panel>
 
-      <div className="select-none" onContextMenu={(e) => e.preventDefault()}>
+      {onForfeitWarning && !isLocked && !forfeiting && (
+        <p className="text-xs text-[var(--text-muted)]">
+          Leaving the quiz tab skips your current unanswered question.
+        </p>
+      )}
+      <div className={privacyShield ? 'invisible select-none' : 'select-none'} onContextMenu={(e) => e.preventDefault()}>
       <Panel
         label="SCENARIO"
         rightSlot={
@@ -268,7 +352,9 @@ export function QuestionScreen({
       </div>
 
       <div className="sticky bottom-0 z-20 pt-2 pb-1 bg-[var(--bg-console)]/95 backdrop-blur-xs">
-        {isLocked ? (
+        {forfeiting || (serverHasLocked && !lockedOption) ? (
+          <Toast tone="amber" message="This question is closed for your team." />
+        ) : isLocked ? (
           flowMode === 'self_paced' ? (
             <Toast tone="green" message="Answer recorded. Advancing to next scenario..." />
           ) : (

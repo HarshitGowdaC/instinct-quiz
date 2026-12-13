@@ -18,7 +18,7 @@ import type {
   TiebreakRow,
 } from './types';
 
-export const REQUIRED_SCHEMA_VERSION = 15;
+export const REQUIRED_SCHEMA_VERSION = 16;
 
 async function getMockRpc() {
   const mod = await import('./mockBackend');
@@ -202,7 +202,7 @@ export const rpc = {
   async submitAnswer(
     token: string,
     questionNo: number,
-    option: OptionLetter
+    option: OptionLetter | 'SKIP'
   ): Promise<SubmitAnswerResponse> {
     if (import.meta.env.DEV && isMockMode) {
       return (await getMockRpc()).submit_answer(token, questionNo, option);

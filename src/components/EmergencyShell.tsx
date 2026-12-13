@@ -5,6 +5,7 @@ interface EmergencyShellProps {
   rightBadge?: ReactNode;
   reconnecting?: boolean;
   wide?: boolean;
+  landing?: boolean;
 }
 
 export function WarningIcon({ className = 'w-5 h-5' }: { className?: string }) {
@@ -29,19 +30,18 @@ export function EmergencyShell({
   rightBadge,
   reconnecting = false,
   wide = false,
+  landing = false,
 }: EmergencyShellProps) {
   return (
-    <div className="min-h-dvh flex flex-col bg-[var(--bg-console)] text-[var(--text-primary)] console-scanline">
+    <div className="min-h-dvh flex flex-col bg-[var(--bg-console)] text-[var(--text-primary)] wayout-shell">
       <header className="no-print bg-[var(--bg-panel)] border-b border-[var(--border-hairline)] px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <WarningIcon className="w-4 h-4 shrink-0 text-[var(--accent-amber)]" />
-          <span className="font-mono-tech text-[11px] font-bold tracking-wider uppercase truncate text-[var(--text-primary)]">
-            EMERGENCY OPS // SURVIVAL PROTOCOL
-          </span>
+          <span className="instinct-brand">WayOut</span>
+          <span className="text-xs truncate text-[var(--text-muted)]">Instinct · Round 1</span>
         </div>
         {rightBadge && <div className="shrink-0">{rightBadge}</div>}
       </header>
-      <div aria-hidden="true" className="no-print w-full h-1.5 hazard-stripe-sm opacity-80" />
+      <div aria-hidden="true" className="no-print wayout-rule" />
 
       {reconnecting && (
         <div
@@ -53,15 +53,14 @@ export function EmergencyShell({
       )}
 
       <main
-        className={`flex-1 w-full mx-auto px-3 sm:px-5 py-4 ${
-          wide ? 'max-w-7xl' : 'max-w-xl'
+        className={`flex-1 w-full mx-auto px-3 sm:px-6 py-5 ${
+          wide || landing ? 'max-w-7xl' : 'max-w-3xl'
         }`}
       >
         {children}
       </main>
 
       <footer className="no-print border-t border-[var(--border-hairline)] px-3 sm:px-5 py-2.5 font-mono-tech text-[11px] tracking-wider flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-panel)] text-[var(--text-muted)]">
-        <span>THE INSTINCT // ROUND 1</span>
         <span>AWS SBG CLUB, DBIT</span>
       </footer>
     </div>

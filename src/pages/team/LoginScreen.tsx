@@ -1,5 +1,5 @@
 import { useEffect, useState, type ClipboardEvent, type FormEvent } from 'react';
-import { Button, Panel, Toast } from '../../components/ui';
+import { Button, Toast } from '../../components/ui';
 import { formatRpcException, formatTeamError } from '../../lib/errors';
 import { rpc } from '../../lib/rpc';
 import type { TeamSession } from '../../lib/types';
@@ -79,17 +79,27 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
   };
 
   return (
-    <Panel label="FIELD TERMINAL // AUTHENTICATION">
-      <div className="space-y-5">
-        <div className="border-b border-[var(--border-hairline)] pb-4">
-          <p className="font-mono-tech text-[11px] font-bold uppercase tracking-widest text-[var(--accent-amber)] mb-1">
-            AWS SBG CLUB, DBIT // ROUND 1
+    <section className="wayout-entry">
+      <div className="instinct-hero">
+          <p className="font-mono-tech text-xs font-bold uppercase tracking-widest text-[var(--accent-amber)] mb-3">
+            Round 1 · Qualification quiz
           </p>
-          <h1 className="font-display text-4xl sm:text-5xl uppercase leading-none text-[var(--text-primary)]">
-            THE INSTINCT
+          <h1 className="instinct-wordmark">
+            Instinct
           </h1>
+      </div>
+      <div className="instinct-signin space-y-5">
+        <div>
+          <h2 className="text-2xl font-bold tracking-tight">Team sign-in</h2>
+          <p className="mt-2 text-sm text-[var(--text-muted)]">Enter the code your team received at check-in.</p>
         </div>
-
+        <details className="rounded-lg border border-[var(--border-hairline)] px-3 py-2 text-sm">
+          <summary className="cursor-pointer font-semibold">Android setup before Round 1</summary>
+          <p className="mt-2 text-[var(--text-muted)]">
+            Open your phone’s Settings, search for Circle to Search, and switch it off if available.
+            A volunteer can check the setting before you start.
+          </p>
+        </details>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label
@@ -159,7 +169,7 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
               disabled={loading || code.length < 6}
               className="min-h-[56px] text-base"
             >
-              {loading ? 'VERIFYING...' : 'ENTER CONSOLE'}
+              {loading ? 'Verifying…' : 'Join Round 1'}
             </Button>
           )}
         </form>
@@ -171,6 +181,6 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
           </p>
         </div>
       </div>
-    </Panel>
+    </section>
   );
 }

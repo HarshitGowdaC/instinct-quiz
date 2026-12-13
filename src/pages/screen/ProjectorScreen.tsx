@@ -25,7 +25,7 @@ export default function ProjectorScreen() {
   dataRef.current = data;
 
   useEffect(() => {
-    document.title = 'THE INSTINCT // PROJECTOR';
+    document.title = 'Instinct · WayOut Projector';
     const id = window.setInterval(() => {
       setClockText(
         new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
@@ -204,16 +204,16 @@ export default function ProjectorScreen() {
   };
 
   return (
-    <div className="h-dvh overflow-hidden flex flex-col bg-[var(--bg-console)] text-[var(--text-primary)] console-scanline">
-      <header className="bg-[var(--bg-panel)] border-b border-[var(--border-hairline)] px-8 py-4 flex items-center justify-between">
+    <div className="h-dvh overflow-hidden flex flex-col bg-[var(--bg-console)] text-[var(--text-primary)] wayout-shell">
+      <header className="bg-[var(--bg-panel)] border-b border-[var(--border-hairline)] px-4 sm:px-8 py-4 flex items-center justify-between gap-3">
         <div className="flex items-center gap-4">
           <WarningIcon className="w-8 h-8 text-[var(--accent-amber)]" />
           <span className="font-display text-3xl tracking-wider uppercase text-[var(--text-primary)]">
-            THE INSTINCT // ROUND 1
+            WayOut · Round 1
           </span>
         </div>
         <div className="flex items-center gap-6">
-          <span className="font-mono-tech text-xl font-bold text-[var(--text-muted)]">
+          <span className="hidden sm:inline font-mono-tech text-xl font-bold text-[var(--text-muted)]">
             AWS SBG CLUB, DBIT
           </span>
           <span className="font-mono-tech text-2xl font-bold tabular-nums text-[var(--accent-amber)]">
@@ -221,7 +221,7 @@ export default function ProjectorScreen() {
           </span>
         </div>
       </header>
-      <div aria-hidden="true" className="w-full h-2 hazard-stripe opacity-85 shrink-0" />
+      <div aria-hidden="true" className="wayout-rule shrink-0" />
 
       {data?.announcement && (
         <div className="bg-[var(--accent-amber)] text-[var(--bg-console)] px-8 py-3 font-mono-tech text-2xl font-bold uppercase text-center tracking-wider">
@@ -247,10 +247,10 @@ export default function ProjectorScreen() {
             </div>
           )
         ) : data.phase === 'lobby' ? (
-          <div className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-12 space-y-10 text-center">
-            <div className="flex items-center justify-center gap-4">
+          <div className="instinct-hero rounded-3xl border border-[var(--border-hairline)] gap-5 text-center !content-center">
+            <div className="flex flex-wrap items-center justify-center gap-4">
               <p className="font-mono-tech text-2xl font-bold uppercase tracking-[0.25em] text-[var(--accent-amber)]">
-                EMERGENCY OPERATIONS // STANDBY
+                {data.practice_active ? 'Practice round' : 'Waiting for the host'}
               </p>
               {data.practice_active && (
                 <Badge tone="amber" className="text-xl px-4 py-1">
@@ -258,8 +258,8 @@ export default function ProjectorScreen() {
                 </Badge>
               )}
             </div>
-            <h1 className="font-display text-[110px] uppercase leading-none text-[var(--text-primary)]">
-              THE INSTINCT
+            <h1 className="instinct-wordmark">
+              Instinct
             </h1>
             <div className="border border-[var(--accent-amber)] bg-[var(--bg-console)] p-8">
               <p className="font-mono-tech text-lg font-bold uppercase tracking-widest text-[var(--text-muted)] mb-2">

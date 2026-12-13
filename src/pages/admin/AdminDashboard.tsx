@@ -18,6 +18,8 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
   const [includeTestExport, setIncludeTestExport] = useState(false);
   const [durationInput, setDurationInput] = useState<number>(data.config.question_duration_s);
   const [elimInput, setElimInput] = useState<number>(data.config.eliminate_count);
+  const [qualificationTarget, setQualificationTarget] = useState('30');
+  const [extensionInput, setExtensionInput] = useState('15');
   const [revealInput, setRevealInput] = useState<number>(data.config.reveal_seconds ?? 8);
   const [gapInput, setGapInput] = useState<number>(data.config.gap_seconds ?? 4);
   const [minOpenInput, setMinOpenInput] = useState<number>(data.config.min_open_seconds ?? 10);
@@ -82,6 +84,14 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
   }, [config.tiebreak_active, data.server_now]);
 
   const activeTeams = teams.filter((t) => t.status === 'active' && !t.is_test);
+  const eligibleCount = activeTeams.length;
+  const target = Number(qualificationTarget);
+  const extensionSeconds = Number(extensionInput);
+  const validExtension = Number.isInteger(extensionSeconds) && extensionSeconds >= 1 && extensionSeconds <= 600;
+  const validTarget = Number.isInteger(target) && target > 0 && target <= eligibleCount;
+  const savedQualifiers = config.eliminate_count < eligibleCount
+    ? eligibleCount - config.eliminate_count
+    : eligibleCount;
   const onlineTeams = activeTeams.filter((t) => t.online);
   const lockedCount =
     config.current_question_no > 0 ? Math.max(0, activeTeams.length - not_locked_teams.length) : 0;
@@ -204,7 +214,7 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
         r.eliminated ?? '',
       ]);
       downloadCsv(
-        'the-instinct-leaderboard.csv',
+        'wayout-leaderboard.csv',
         buildCsv(['rank', 'team_name', 'points', 'total_ms', 'eliminated'], rows)
       );
       setMsg({ tone: 'green', text: 'Leaderboard CSV downloaded.' });
@@ -236,7 +246,7 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
         r.submitted_at,
       ]);
       downloadCsv(
-        'the-instinct-answers.csv',
+        'wayout-answers.csv',
         buildCsv(
           [
             'team_name',
@@ -277,7 +287,7 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
         JSON.stringify(r.detail ?? {}),
       ]);
       downloadCsv(
-        'the-instinct-event-log.csv',
+        'wayout-event-log.csv',
         buildCsv(['id', 'at', 'actor', 'action', 'detail'], rows)
       );
       setMsg({ tone: 'green', text: 'Event log CSV downloaded.' });
@@ -302,7 +312,7 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
       t.points,
     ]);
     downloadCsv(
-      'the-instinct-round2-qualified.csv',
+      'wayout-round2-qualified.csv',
       buildCsv(['rank', 'team_name', 'members', 'team_code', 'points'], rows)
     );
     setMsg({ tone: 'green', text: `Downloaded ${qualified.length} qualified teams.` });
@@ -336,7 +346,7 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `the-instinct-backup-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+      a.download = `wayout-backup-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
       a.click();
       URL.revokeObjectURL(url);
       setMsg({ tone: 'green', text: 'Full JSON backup downloaded.' });
@@ -377,9 +387,9 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
         </tr>`;
       })
       .join('');
-    win.document.write(`<!doctype html><html><head><title>THE INSTINCT // FINAL RESULTS</title></head>
+    win.document.write(`<!doctype html><html><head><title>Instinct · WayOut · FINAL RESULTS</title></head>
       <body style="font-family:sans-serif;padding:24px;color:#000;background:#fff;">
-        <h1 style="margin:0 0 4px;">THE INSTINCT // ROUND 1 — FINAL RESULTS</h1>
+        <h1 style="margin:0 0 4px;">Instinct · WayOut · ROUND 1 — FINAL RESULTS</h1>
         <p style="margin:0 0 16px;font-size:12px;">AWS SBG Club, DBIT | Exported: ${esc(new Date().toLocaleString())}</p>
         <table style="width:100%;border-collapse:collapse;font-size:13px;">
           <thead><tr style="background:#111;color:#fff;">
@@ -422,6 +432,54 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
   return (
     <div className="space-y-4">
       {msg && <Toast tone={msg.tone} message={msg.text} />}
+
+      <Panel label="Round 1 qualification" className="wayout-qualification">
+        <div className="grid gap-5 md:grid-cols-[1fr_auto] md:items-end">
+          <div>
+            <h2 className="font-display text-3xl uppercase">Build the shortlist</h2>
+            <p className="mt-2 text-sm text-[var(--text-muted)]">
+              WayOut plans for 40 teams and 30 qualifiers. Only active, non-test teams count.
+            </p>
+            <div className="mt-4 flex flex-wrap gap-x-6 gap-y-2 text-sm" aria-live="polite">
+              <span><strong>{eligibleCount}</strong> eligible</span>
+              <span><strong>{savedQualifiers}</strong> advance with current settings</span>
+              <span><strong>{eligibleCount - savedQualifiers}</strong> eliminated</span>
+            </div>
+          </div>
+          <form
+            className="flex flex-wrap items-end gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!validTarget || busy || config.final_revealed) return;
+              void runAction(
+                () => rpc.adminSetOption({ eliminate_count: eligibleCount - target }),
+                `Cutoff saved for ${target} qualifiers from ${eligibleCount} eligible teams.`
+              );
+            }}
+          >
+            <label className="grid gap-1 text-xs font-semibold">
+              Target qualifiers
+              <input
+                type="number"
+                min={1}
+                max={Math.max(1, eligibleCount)}
+                value={qualificationTarget}
+                onChange={(event) => setQualificationTarget(event.target.value)}
+                disabled={busy || config.final_revealed}
+                className="h-9 w-32 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-console)] px-3"
+              />
+            </label>
+            <Button type="submit" disabled={busy || config.final_revealed || !validTarget}>
+              Apply cutoff
+            </Button>
+          </form>
+        </div>
+        <p className="mt-3 text-xs text-[var(--text-muted)]">
+          {config.final_revealed
+            ? 'The cutoff is locked after the final reveal.'
+            : 'The cutoff saves an elimination count. Reapply it if the eligible roster changes before the final reveal.'}
+        </p>
+      </Panel>
 
       {config.tiebreak_active && (
         <Panel
@@ -704,6 +762,34 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                 +30 s (ALL)
               </Button>
             </div>
+            <form
+              className="flex flex-wrap items-end gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!canExtendOrEnd || busy || !validExtension) return;
+                void runAction(
+                  () => rpc.adminExtend(extensionSeconds),
+                  `Added ${extensionSeconds} seconds for all teams.`
+                );
+              }}
+            >
+              <label className="grid gap-1 text-xs">
+                Custom extension (seconds)
+                <input
+                  type="number"
+                  min={1}
+                  max={600}
+                  required
+                  value={extensionInput}
+                  onChange={(event) => setExtensionInput(event.target.value)}
+                  disabled={busy || !canExtendOrEnd}
+                  className="h-9 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-console)] px-2"
+                />
+              </label>
+              <Button type="submit" variant="secondary" disabled={busy || !canExtendOrEnd || !validExtension}>
+                Add time to all
+              </Button>
+            </form>
             <div className="grid grid-cols-2 gap-2">
               {isSelfPaced ? (
                 <Button

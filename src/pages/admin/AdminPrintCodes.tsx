@@ -81,7 +81,7 @@ export function AdminPrintCodes({ teams }: AdminPrintCodesProps) {
             >
               <div className="min-w-0 flex-1 space-y-1.5">
                 <p className="font-mono-tech text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] print:text-black">
-                  THE INSTINCT // ROUND 1
+                  WayOut · Instinct
                 </p>
                 <p className="font-bold text-base truncate">{t.team_name}</p>
                 {t.members && (

@@ -41,7 +41,7 @@ export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
   const simulatedRef = useRef<Set<number>>(new Set());
 
   useEffect(() => {
-    document.title = 'THE INSTINCT // ADMIN COMMAND';
+    document.title = 'Instinct · WayOut Host Dashboard';
   }, []);
 
   const checkAuth = useCallback(async () => {
@@ -297,6 +297,7 @@ export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
         )
       ) : (
         <div className="space-y-4">
+          <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">Instinct host dashboard</h1>
           {dashError && <Toast tone="red" message={dashError} />}
           {dashboard.announcement && (
             <div className="no-print">
@@ -388,65 +389,71 @@ export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
             </div>
           )}
 
-          <nav className="no-print flex flex-wrap gap-2 border-b border-[var(--border-hairline)] pb-3">
-            {tabs.map((t) => (
-              <Button
-                key={t.id}
-                type="button"
-                variant={tab === t.id ? 'primary' : 'secondary'}
-                onClick={() => setTab(t.id)}
-              >
-                {t.label}
-              </Button>
-            ))}
-          </nav>
+          <div className="instinct-admin-layout">
+            <nav aria-label="Host dashboard" className="no-print flex flex-wrap gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-panel)] p-3 lg:sticky lg:top-4 lg:flex-col">
+              {tabs.map((t) => (
+                <Button
+                  key={t.id}
+                  type="button"
+                  variant={tab === t.id ? 'primary' : 'secondary'}
+                  aria-current={tab === t.id ? 'page' : undefined}
+                  className="lg:text-left"
+                  onClick={() => setTab(t.id)}
+                >
+                  {t.label}
+                </Button>
+              ))}
+            </nav>
 
-          {tab === 'dashboard' && role === 'admin' && (
-            <AdminDashboard data={dashboard} onRefresh={fetchDashboard} />
-          )}
-          {tab === 'teams' && (
-            <AdminTeams
-              role={role}
-              flowMode={dashboard.config?.flow_mode ?? 'self_paced'}
-              teams={dashboard.teams}
-              notLockedTeams={dashboard.not_locked_teams ?? []}
-              currentQuestionNo={dashboard.config?.current_question_no ?? 0}
-              onRefresh={fetchDashboard}
-            />
-          )}
-          {tab === 'questions' && role === 'admin' && (
-            <AdminQuestions
-              quizStarted={
-                dashboard.config.status !== 'lobby' || dashboard.config.current_question_no > 0
-              }
-              questionsCount={dashboard.health.questions_count}
-              onRefresh={fetchDashboard}
-            />
-          )}
-          {tab === 'print' && role === 'admin' && <AdminPrintCodes teams={dashboard.teams} />}
-          {tab === 'health' && role === 'admin' && (
-            <AdminHealthCheck
-              health={dashboard.health}
-              realtimeConnected={realtimeOk}
-              schemaStatus={effectiveSchema ?? undefined}
-              clientErrors={dashboard.client_errors}
-            />
-          )}
-          {tab === 'rehearsal' && role === 'admin' && (
-            <AdminRehearsal
-              eventStatus={dashboard.config.status}
-              currentQuestionNo={dashboard.config.current_question_no}
-              testTeamsCount={dashboard.teams.filter((t) => t.is_test).length}
-              autoRehearsalRunning={autoRehearsalRunning}
-              onStartAutoRehearsal={() => {
-                simulatedRef.current.clear();
-                setAutoRehearsalRunning(true);
-              }}
-              onStopAutoRehearsal={() => setAutoRehearsalRunning(false)}
-              onRefresh={fetchDashboard}
-            />
-          )}
-          {tab === 'staff' && role === 'admin' && <AdminStaff />}
+            <div className="min-w-0">
+              {tab === 'dashboard' && role === 'admin' && (
+                <AdminDashboard data={dashboard} onRefresh={fetchDashboard} />
+              )}
+              {tab === 'teams' && (
+                <AdminTeams
+                  role={role}
+                  flowMode={dashboard.config?.flow_mode ?? 'self_paced'}
+                  teams={dashboard.teams}
+                  notLockedTeams={dashboard.not_locked_teams ?? []}
+                  currentQuestionNo={dashboard.config?.current_question_no ?? 0}
+                  onRefresh={fetchDashboard}
+                />
+              )}
+              {tab === 'questions' && role === 'admin' && (
+                <AdminQuestions
+                  quizStarted={
+                    dashboard.config.status !== 'lobby' || dashboard.config.current_question_no > 0
+                  }
+                  questionsCount={dashboard.health.questions_count}
+                  onRefresh={fetchDashboard}
+                />
+              )}
+              {tab === 'print' && role === 'admin' && <AdminPrintCodes teams={dashboard.teams} />}
+              {tab === 'health' && role === 'admin' && (
+                <AdminHealthCheck
+                  health={dashboard.health}
+                  realtimeConnected={realtimeOk}
+                  schemaStatus={effectiveSchema ?? undefined}
+                  clientErrors={dashboard.client_errors}
+                />
+              )}
+              {tab === 'rehearsal' && role === 'admin' && (
+                <AdminRehearsal
+                  eventStatus={dashboard.config.status}
+                  currentQuestionNo={dashboard.config.current_question_no}
+                  testTeamsCount={dashboard.teams.filter((t) => t.is_test).length}
+                  autoRehearsalRunning={autoRehearsalRunning}
+                  onStartAutoRehearsal={() => {
+                    simulatedRef.current.clear();
+                    setAutoRehearsalRunning(true);
+                  }}
+                  onStopAutoRehearsal={() => setAutoRehearsalRunning(false)}
+                  onRefresh={fetchDashboard}
+                />
+              )}
+              {tab === 'staff' && role === 'admin' && <AdminStaff />}
+            </div>
+          </div>
         </div>
       )}
     </EmergencyShell>

@@ -36,6 +36,7 @@ export function TeamApp() {
     }
   });
   const [sessionReplaced, setSessionReplaced] = useState(false);
+  const [forfeitWarning, setForfeitWarning] = useState<string | null>(null);
   const [reconnecting, setReconnecting] = useState(false);
   const [loadError, setLoadError] = useState<FormattedError | null>(null);
   const [retrying, setRetrying] = useState(false);
@@ -66,7 +67,7 @@ export function TeamApp() {
     Date.now() - hiddenSinceRef.current > 60_000;
 
   useEffect(() => {
-    document.title = 'THE INSTINCT // TEAM TERMINAL';
+    document.title = 'Instinct · WayOut';
     return () => clearScheduledQuestionFetches();
   }, [clearScheduledQuestionFetches]);
 
@@ -330,6 +331,7 @@ export function TeamApp() {
     }
     clearScheduledQuestionFetches();
     setSessionReplaced(false);
+    setForfeitWarning(null);
     setLoadError(null);
     lastFetchedQKey.current = '';
     setToken(session.session_token);
@@ -351,6 +353,11 @@ export function TeamApp() {
       void fetchState();
     }
   };
+
+  const refreshAfterForfeit = useCallback(() => {
+    lastFetchedQKey.current = '';
+    void fetchState();
+  }, [fetchState]);
 
   useAutoAdvanceDriver({
     enabled: Boolean(token && state?.flow_mode !== 'self_paced' && state?.auto_advance),
@@ -403,7 +410,15 @@ export function TeamApp() {
       : null;
 
   return (
-    <EmergencyShell rightBadge={rightBadge} reconnecting={reconnecting}>
+    <EmergencyShell rightBadge={rightBadge} reconnecting={reconnecting} landing={!token && !sessionReplaced}>
+      {token && forfeitWarning && (
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <Toast tone="red" message={forfeitWarning} />
+          <Button type="button" size="sm" variant="secondary" onClick={() => setForfeitWarning(null)}>
+            Dismiss warning
+          </Button>
+        </div>
+      )}
       {state?.announcement && (
         <div className="mb-3">
           <Toast tone="amber" message={`HOST: ${state.announcement}`} />
@@ -601,6 +616,8 @@ export function TeamApp() {
             graceMs={state.grace_ms ?? 1500}
             autoLockOnTimeout={Boolean(state.auto_lock_on_timeout)}
             serverLockedOption={null}
+            onForfeitWarning={setForfeitWarning}
+            onForfeitRecorded={refreshAfterForfeit}
             connected={!reconnecting}
             latencyMs={latencyMs}
             paused={Boolean(state.paused)}
@@ -660,6 +677,9 @@ export function TeamApp() {
             graceMs={state.grace_ms ?? 1500}
             autoLockOnTimeout={Boolean(state.auto_lock_on_timeout)}
             serverLockedOption={syncedLockedOpt}
+            serverHasLocked={Boolean(state.has_locked)}
+            onForfeitWarning={setForfeitWarning}
+            onForfeitRecorded={refreshAfterForfeit}
             connected={!reconnecting}
             latencyMs={latencyMs}
             paused={Boolean(state.paused)}

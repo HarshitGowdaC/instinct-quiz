@@ -47,8 +47,8 @@ export function RulesScreen({
             confirm takeover to resume at your exact position.
           </li>
           <li>
-            <strong>Keep the screen on:</strong> Avoid switching tabs or apps; focus-loss events and
-            duration are recorded for host review.
+            <strong>Stay on the quiz tab:</strong> If the quiz becomes hidden during an unanswered
+            question, that question is skipped and earns zero points.
           </li>
           <li>
             <strong>Host decisions are final:</strong> Any technical extensions, adjustments, or

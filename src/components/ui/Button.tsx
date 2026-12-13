@@ -35,7 +35,7 @@ export function Button({
   return (
     <button
       {...rest}
-      className={`${sizeClass} border font-mono-tech font-bold uppercase tracking-wider transition-all duration-150 disabled:opacity-35 disabled:cursor-not-allowed active:translate-y-px ${
+      className={`${sizeClass} rounded-lg border font-semibold tracking-wide transition-colors duration-150 disabled:opacity-35 disabled:cursor-not-allowed active:translate-y-px ${
         VARIANT_CLASSES[variant]
       } ${fullWidth ? 'w-full' : ''} ${className}`}
     >

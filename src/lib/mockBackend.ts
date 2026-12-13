@@ -919,7 +919,8 @@ export const mockRpc = {
     };
   },
 
-  submit_answer(token: string, questionNo: number, option: OptionLetter): SubmitAnswerResponse {
+  submit_answer(token: string, questionNo: number, option: OptionLetter | 'SKIP'): SubmitAnswerResponse {
+    const selectedOption = option === 'SKIP' ? null : option;
     const db = loadDb();
     const now = Date.now();
     const team = db.teams.find((t) => t.session_token === token && t.status === 'active');
@@ -961,13 +962,13 @@ export const mockRpc = {
       }
       const q = db.questions.find((item) => item.question_no === questionNo);
       if (!q) return { ok: false, error: 'KEY_MISSING', server_now: new Date(now).toISOString() };
-      const isCorrect = option === q.correct_option;
+      const isCorrect = selectedOption === q.correct_option;
       const startedAt = tp.question_started_at ? Date.parse(tp.question_started_at) : now;
       const responseMs = Math.max(0, Math.min(durMs, now - startedAt));
       const pts = calculateSpeedPoints({
         isCorrect,
         isVoid: Boolean(q.is_void),
-        isUnanswered: false,
+        isUnanswered: selectedOption === null,
         responseMs,
         durationMs: durMs,
         scoringMode: db.config.scoring_mode,
@@ -977,11 +978,11 @@ export const mockRpc = {
       db.answers.push({
         team_id: team.id,
         question_no: questionNo,
-        selected_option: option,
+        selected_option: selectedOption,
         submitted_at: new Date(now).toISOString(),
         response_ms: responseMs,
         is_correct: isCorrect,
-        is_unanswered: false,
+        is_unanswered: selectedOption === null,
         points: pts,
       });
       if (tp.current_index >= 15) {
@@ -996,7 +997,7 @@ export const mockRpc = {
         tp.question_ends_at = new Date(nextStart + durMs).toISOString();
       }
       saveDb(db);
-      return { ok: true, status: 'LOCKED', option, server_now: new Date(now).toISOString() };
+      return { ok: true, status: 'LOCKED', option: selectedOption ?? undefined, server_now: new Date(now).toISOString() };
     }
 
     if (
@@ -1022,21 +1023,21 @@ export const mockRpc = {
     const q = db.questions.find((item) => item.question_no === questionNo);
     if (!q) return { ok: false, error: 'KEY_MISSING', server_now: new Date(now).toISOString() };
 
-    const isCorrect = option === q.correct_option;
+    const isCorrect = selectedOption === q.correct_option;
     const startedAt = Date.parse(db.config.question_started_at ?? '') || now;
     const responseMs = Math.max(0, Math.min(durMs, now - startedAt));
     db.answers.push({
       team_id: team.id,
       question_no: questionNo,
-      selected_option: option,
+      selected_option: selectedOption,
       submitted_at: new Date(now).toISOString(),
       response_ms: responseMs,
       is_correct: isCorrect,
-      is_unanswered: false,
+      is_unanswered: selectedOption === null,
       points: calculateSpeedPoints({
         isCorrect,
         isVoid: Boolean(q.is_void),
-        isUnanswered: false,
+        isUnanswered: selectedOption === null,
         responseMs,
         durationMs: durMs,
         scoringMode: db.config.scoring_mode,
@@ -1049,7 +1050,7 @@ export const mockRpc = {
     return {
       ok: true,
       status: 'LOCKED',
-      option,
+      option: selectedOption ?? undefined,
       all_active_locked: lockSummary.all_active_locked,
       server_now: new Date(now).toISOString(),
     };

@@ -184,6 +184,53 @@ describe('total sweep regression suite', () => {
     expect(screen.getByRole('button', { name: /LOCK ANSWER \(A\)/i })).toBeTruthy();
   });
 
+  it('warns and forfeits the displayed question once when the quiz tab is hidden', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    const submit = vi.spyOn(rpc, 'submitAnswer').mockResolvedValue({
+      ok: true, status: 'LOCKED', server_now: new Date().toISOString(),
+    });
+    const warn = vi.fn();
+    const refresh = vi.fn();
+    render(
+      <QuestionScreen
+        token="team-token"
+        teamName="Alpha"
+        question={{ question_no: 4, body: 'Scenario', option_a: 'A1', option_b: 'B1', option_c: 'C1', option_d: 'D1' }}
+        endsAt={new Date(Date.now() + 30_000).toISOString()}
+        durationS={60}
+        graceMs={1500}
+        autoLockOnTimeout
+        serverLockedOption={null}
+        connected
+        onLocked={vi.fn()}
+        onSessionReplaced={vi.fn()}
+        onForfeitWarning={warn}
+        onForfeitRecorded={refresh}
+      />
+    );
+
+    act(() => window.dispatchEvent(new Event('blur')));
+    expect(screen.getByTestId('quiz-privacy-shield')).toBeTruthy();
+    expect(submit).not.toHaveBeenCalled();
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    expect(screen.queryByTestId('quiz-privacy-shield')).toBeNull();
+
+    await act(async () => {
+      visibility.mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    expect(submit).toHaveBeenCalledExactlyOnceWith('team-token', 4, 'SKIP');
+    expect(warn).toHaveBeenLastCalledWith('You left the quiz. This question was skipped.');
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(screen.getByTestId('quiz-privacy-shield')).toBeTruthy();
+    visibility.mockReturnValue('visible');
+    act(() => window.dispatchEvent(new Event('focus')));
+    expect((screen.getByRole('button', { name: /A1/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('BUG-017: formatRpcException never labels schema cache or HTTP errors as Network error', () => {
     const schemaErr = new RpcRequestError(
       'Could not find the function public.admin_end_round_now without parameters in the schema cache',
@@ -270,6 +317,7 @@ describe('total sweep regression suite', () => {
 
   it('BUG-037: useAutoAdvanceDriver retries hard deadline if server clock skew rejects first call', async () => {
     vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
     const advanceSpy = vi
       .spyOn(rpc, 'advanceEvent')
       .mockResolvedValueOnce({

@@ -10,10 +10,10 @@ interface PanelProps {
 export function Panel({ label, rightSlot, children, className = '' }: PanelProps) {
   return (
     <section
-      className={`border border-[var(--border-hairline)] bg-[var(--bg-panel)] text-[var(--text-primary)] ${className}`}
+      className={`rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-panel)] text-[var(--text-primary)] ${className}`}
     >
       {(label || rightSlot) && (
-        <div className="px-4 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2">
+        <div className="rounded-t-xl px-4 py-2 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] flex items-center justify-between gap-2">
           {label ? (
             <span className="font-mono-tech text-[11px] font-bold uppercase tracking-widest text-[var(--text-muted)]">
               {label}
