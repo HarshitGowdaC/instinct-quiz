@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AdminHealthCheck } from '../pages/admin/AdminHealthCheck';
 import { AdminRehearsal } from '../pages/admin/AdminRehearsal';
 import ProjectorScreen from '../pages/screen/ProjectorScreen';
 import { FinishedScreen } from '../pages/team/FinishedScreen';
@@ -529,5 +530,82 @@ describe('total sweep regression suite', () => {
     expect(mockRpc.admin_reveal_final().ok).toBe(true);
     expect(mockRpc.get_public_state().leaderboard.filter((r) => r.eliminated).length).toBe(2);
     expect(mockRpc.admin_set_option({ eliminate_count: 1 }).error).toBe('ALREADY_REVEALED');
+  });
+
+  it('BUG-052: TeamApp keeps Practice Q0 mounted in self_paced lobby across multiple polls', async () => {
+    vi.useFakeTimers();
+    localStorage.setItem('the_instinct_team_token', 'tok-practice');
+    vi.spyOn(rpc, 'teamHeartbeat').mockResolvedValue({
+      ok: true,
+      server_now: new Date().toISOString(),
+    });
+    vi.spyOn(rpc, 'getState').mockResolvedValue({
+      ok: true,
+      flow_mode: 'self_paced',
+      phase: 'lobby',
+      flow_phase: 'lobby',
+      team_status: 'not_started',
+      team_index: 0,
+      practice_active: true,
+      current_question_no: 0,
+      question_ends_at: null,
+      question_duration_s: 60,
+      paused: false,
+      results_open: false,
+      final_revealed: false,
+      team_name: 'Alpha Squad',
+      server_now: new Date().toISOString(),
+    });
+    const getQSpy = vi.spyOn(rpc, 'getCurrentQuestion').mockResolvedValue({
+      ok: true,
+      phase: 'lobby',
+      server_now: new Date().toISOString(),
+      question: {
+        question_no: 0,
+        body: 'FLASH FLOOD PRACTICE SCENARIO',
+        option_a: 'Wait',
+        option_b: 'Highest floor',
+        option_c: 'Lobby',
+        option_d: 'Go outside',
+      },
+    });
+
+    render(<TeamApp />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(screen.getByText('FLASH FLOOD PRACTICE SCENARIO')).toBeTruthy();
+
+    // Subsequent poll ticks must NOT wipe or re-fetch Practice Q0
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5200);
+    });
+    expect(getQSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('FLASH FLOOD PRACTICE SCENARIO')).toBeTruthy();
+  });
+
+  it('BUG-054: AdminHealthCheck flags v13 backend when client requires v14', () => {
+    render(
+      <AdminHealthCheck
+        health={{
+          questions_count: 15,
+          keys_count: 15,
+          active_teams_count: 12,
+          eliminate_count: 10,
+          admin_count: 1,
+        }}
+        realtimeConnected
+        schemaStatus={{
+          ok: true,
+          version: 13,
+          required_version: 13,
+          up_to_date: true,
+          missing_rpcs: [],
+          server_now: new Date().toISOString(),
+        }}
+      />
+    );
+    expect(screen.getByText(/v13 \/ v14/i)).toBeTruthy();
+    expect(screen.getByText('FAIL')).toBeTruthy();
   });
 });

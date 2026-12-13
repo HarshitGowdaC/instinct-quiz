@@ -193,7 +193,7 @@ begin
   assert (select count(*) from public.answers) = 0, 'answers must be empty after reset';
   assert (select count(*) from public.event_log) = 1, 'event_log must contain only RESET_EVENT';
   assert (select count(*) from public.teams) >= 3, 'teams must be preserved after reset';
-  assert (select count(*) from public.questions) = 15, 'questions must be preserved after reset';
+  assert (select count(*) from public.questions where question_no between 1 and 15) = 15, 'questions must be preserved after reset';
   assert (select status from public.config where id = 1) = 'lobby', 'status must be lobby';
   assert (select flow_phase from public.config where id = 1) = 'lobby', 'flow_phase must be lobby';
   assert (select current_question_no from public.config where id = 1) = 0, 'current_question_no must reset to 0';
@@ -308,6 +308,9 @@ begin
   assert (select transition_ms from public.config where id = 1) = 1500, 'Reset must restore default 1500ms transition';
 
   -- 14. Post-finish eliminate_count & score changes recompute placements before reveal
+  perform public.admin_create_team('Sec14 Alpha', '');
+  perform public.admin_create_team('Sec14 Bravo', '');
+  perform public.admin_create_team('Sec14 Charlie', '');
   perform public.admin_update_scoring_and_mode('synced', 'flat', 500, 500, 20, 0, false);
   perform public.admin_set_option(null, null, 60, 1);
   perform public.admin_start_round();

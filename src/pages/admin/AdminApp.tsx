@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { EmergencyShell } from '../../components/EmergencyShell';
 import { Badge, Button, Panel, Timer, Toast } from '../../components/ui';
 import { formatRpcException } from '../../lib/errors';
-import { rpc } from '../../lib/rpc';
+import { REQUIRED_SCHEMA_VERSION, rpc } from '../../lib/rpc';
 import { isMockMode, supabase } from '../../lib/supabase';
 import { useAutoAdvanceDriver } from '../../lib/useAutoAdvanceDriver';
 import type { AdminDashboardResponse, SchemaStatusResponse } from '../../lib/types';
@@ -220,7 +220,9 @@ export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
 
   const effectiveSchema = dashboard?.schema_status ?? schemaStatus;
   const dbOutdated =
-    (effectiveSchema && !effectiveSchema.up_to_date) || Boolean(schemaError && !effectiveSchema);
+    (effectiveSchema &&
+      (!effectiveSchema.up_to_date || effectiveSchema.version < REQUIRED_SCHEMA_VERSION)) ||
+    Boolean(schemaError && !effectiveSchema);
 
   return (
     <EmergencyShell
@@ -248,7 +250,10 @@ export default function AdminApp({ initialTab = 'dashboard' }: AdminAppProps) {
           </p>
           <p className="font-mono-tech text-xs text-[var(--text-primary)]">
             {effectiveSchema
-              ? `Current v${effectiveSchema.version} / Required v${effectiveSchema.required_version}${
+              ? `Current v${effectiveSchema.version} / Required v${Math.max(
+                  effectiveSchema.required_version,
+                  REQUIRED_SCHEMA_VERSION
+                )}${
                   effectiveSchema.missing_rpcs.length > 0
                     ? ` · Missing RPCs: ${effectiveSchema.missing_rpcs.join(', ')}`
                     : ''

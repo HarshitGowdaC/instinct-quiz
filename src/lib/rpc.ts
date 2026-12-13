@@ -18,6 +18,8 @@ import type {
   TiebreakRow,
 } from './types';
 
+export const REQUIRED_SCHEMA_VERSION = 14;
+
 async function getMockRpc() {
   const mod = await import('./mockBackend');
   return mod.mockRpc;
@@ -142,8 +144,8 @@ export const rpc = {
     if (import.meta.env.DEV && isMockMode) {
       return {
         ok: true,
-        version: 14,
-        required_version: 14,
+        version: REQUIRED_SCHEMA_VERSION,
+        required_version: REQUIRED_SCHEMA_VERSION,
         up_to_date: true,
         missing_rpcs: [],
         server_now: new Date().toISOString(),

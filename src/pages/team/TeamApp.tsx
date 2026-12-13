@@ -108,7 +108,7 @@ export function TeamApp() {
 
       if (
         (res.phase === 'lobby' && !res.practice_active) ||
-        (res.flow_mode === 'self_paced' && res.team_status !== 'in_progress')
+        (res.flow_mode === 'self_paced' && !res.practice_active && res.team_status !== 'in_progress')
       ) {
         lastFetchedQKey.current = '';
         setQuestionData(null);

@@ -1,4 +1,5 @@
 import { Badge, Panel } from '../../components/ui';
+import { REQUIRED_SCHEMA_VERSION } from '../../lib/rpc';
 import type { ClientErrorRow, SchemaStatusResponse } from '../../lib/types';
 
 interface AdminHealthCheckProps {
@@ -20,14 +21,17 @@ export function AdminHealthCheck({
   schemaStatus,
   clientErrors = [],
 }: AdminHealthCheckProps) {
-  const dbOk = schemaStatus ? schemaStatus.up_to_date : false;
+  const reqVer = Math.max(schemaStatus?.required_version ?? 0, REQUIRED_SCHEMA_VERSION);
+  const dbOk = schemaStatus
+    ? schemaStatus.up_to_date && schemaStatus.version >= REQUIRED_SCHEMA_VERSION
+    : false;
 
   const checks = [
     {
-      label: `Database Schema Version (v${schemaStatus?.required_version ?? 14} + RPCs)`,
+      label: `Database Schema Version (v${reqVer} + RPCs)`,
       ok: dbOk,
       detail: schemaStatus
-        ? `v${schemaStatus.version} / v${schemaStatus.required_version}${
+        ? `v${schemaStatus.version} / v${reqVer}${
             schemaStatus.missing_rpcs.length > 0
               ? ` · Missing: ${schemaStatus.missing_rpcs.join(', ')}`
               : ''
