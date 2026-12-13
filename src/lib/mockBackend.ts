@@ -1416,6 +1416,7 @@ export const mockRpc = {
       return { ok: false, error: 'ALREADY_STARTED' };
     }
     const now = Date.now();
+    db.config.practice_active = false;
     if (db.config.flow_mode === 'self_paced') {
       const ends = new Date(now + db.config.round_window_minutes * 60_000).toISOString();
       db.team_progress = db.teams
@@ -2006,6 +2007,9 @@ export const mockRpc = {
     if (!team) {
       return { ok: false, error: 'SESSION_REPLACED', server_now: new Date().toISOString() };
     }
+    if (!db.config.practice_active || db.config.status !== 'lobby') {
+      return { ok: false, error: 'PRACTICE_NOT_ACTIVE', server_now: new Date().toISOString() };
+    }
     return {
       ok: true,
       is_correct: option === 'B',
@@ -2018,7 +2022,9 @@ export const mockRpc = {
   admin_post_announcement(message: string) {
     const db = loadDb();
     const trimmed = message.trim();
-    if (!trimmed) return { ok: false, error: 'EMPTY_ANNOUNCEMENT' };
+    if (!trimmed || trimmed.length > 140) {
+      return { ok: false, error: 'INVALID_ANNOUNCEMENT' };
+    }
     db.config.announcement = trimmed;
     logEvent(db, 'admin:mock', 'POST_ANNOUNCEMENT', { message: trimmed });
     saveDb(db);

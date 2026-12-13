@@ -630,7 +630,14 @@ describe('total sweep regression suite', () => {
 
     expect(mockRpc.admin_clear_announcement().ok).toBe(true);
     expect(mockRpc.admin_set_practice(false).ok).toBe(true);
+    expect(mockRpc.submit_practice_answer(tok, 'B').error).toBe('PRACTICE_NOT_ACTIVE');
+    expect(mockRpc.admin_post_announcement('x'.repeat(141)).error).toBe('INVALID_ANNOUNCEMENT');
     expect(mockRpc.get_public_state().announcement).toBeNull();
+    expect(mockRpc.get_public_state().practice_active).toBe(false);
+
+    // Starting a round auto-deactivates Practice Q0
+    mockRpc.admin_set_practice(true);
+    mockRpc.admin_start_round();
     expect(mockRpc.get_public_state().practice_active).toBe(false);
   });
 });
