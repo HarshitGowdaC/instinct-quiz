@@ -136,7 +136,7 @@ export function QuestionScreen({
 
         if (networkRetryable && stillInGrace) {
           const jitter = Math.floor(Math.random() * 250);
-          const delay = Math.min(3000, 400 * Math.pow(2, attempt)) + jitter;
+          const delay = Math.min(3000, 400 * Math.pow(2, attempt) + jitter);
           setStatusMsg('Reconnecting... retrying lock automatically');
           retryTimerRef.current = window.setTimeout(() => {
             void attemptSubmit(opt, attempt + 1);

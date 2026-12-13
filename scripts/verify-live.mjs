@@ -126,7 +126,7 @@ async function main() {
     );
   } else {
     const ver = Number(schemaRes.data.version ?? 0);
-    const reqVer = Math.max(14, Number(schemaRes.data.required_version ?? 14));
+    const reqVer = Math.max(15, Number(schemaRes.data.required_version ?? 15));
     const missing = Array.isArray(schemaRes.data.missing_rpcs) ? schemaRes.data.missing_rpcs : [];
     record(
       'SCHEMA-1: Database schema version check',

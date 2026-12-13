@@ -319,6 +319,22 @@ begin
   assert (select count(*) from public.teams where is_test = false and status = 'active' and eliminated = true) = 2, 'Updated eliminate_count=2 must recompute eliminated count to 2';
   assert (public.admin_reveal_final()->>'ok')::boolean = true, 'Reveal final must succeed';
   assert (public.admin_set_option(null, null, null, 1)->>'error') = 'ALREADY_REVEALED', 'Cannot alter eliminate_count after reveal';
+
+  -- 15. Anon must NOT have EXECUTE privilege on any admin_* or staff_* RPC; get_final_result must be dropped
+  assert not exists (
+    select 1
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.proname = 'get_final_result'
+  ), 'Legacy get_final_result must be dropped';
+  assert not exists (
+    select 1
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+      and (p.proname like 'admin\_%' escape '\' or p.proname like 'staff\_%' escape '\')
+      and has_function_privilege('anon', p.oid, 'execute')
+  ), 'anon must not have EXECUTE on any admin_* or staff_* RPC';
 end $$;
 
 rollback;

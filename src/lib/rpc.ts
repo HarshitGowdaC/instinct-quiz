@@ -18,7 +18,7 @@ import type {
   TiebreakRow,
 } from './types';
 
-export const REQUIRED_SCHEMA_VERSION = 14;
+export const REQUIRED_SCHEMA_VERSION = 15;
 
 async function getMockRpc() {
   const mod = await import('./mockBackend');
@@ -35,13 +35,15 @@ async function acquireRpcSlot(): Promise<void> {
     return;
   }
   await new Promise<void>((resolve) => rpcWaitQueue.push(resolve));
-  activeRpcCount++;
 }
 
 function releaseRpcSlot(): void {
-  activeRpcCount = Math.max(0, activeRpcCount - 1);
   const next = rpcWaitQueue.shift();
-  if (next) next();
+  if (next) {
+    next();
+  } else {
+    activeRpcCount = Math.max(0, activeRpcCount - 1);
+  }
 }
 
 async function callRpc<T>(

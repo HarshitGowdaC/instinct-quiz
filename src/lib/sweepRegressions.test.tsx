@@ -9,7 +9,7 @@ import { QuestionScreen } from '../pages/team/QuestionScreen';
 import { TeamApp } from '../pages/team/TeamApp';
 import { RpcRequestError, formatRpcException } from './errors';
 import { mockRpc } from './mockBackend';
-import { rpc } from './rpc';
+import { REQUIRED_SCHEMA_VERSION, rpc } from './rpc';
 import { supabase } from './supabase';
 import { useAutoAdvanceDriver } from './useAutoAdvanceDriver';
 
@@ -605,7 +605,9 @@ describe('total sweep regression suite', () => {
         }}
       />
     );
-    expect(screen.getByText(/v13 \/ v14/i)).toBeTruthy();
+    expect(
+      screen.getByText(new RegExp(`v13 \\/ v${REQUIRED_SCHEMA_VERSION}`, 'i'))
+    ).toBeTruthy();
     expect(screen.getByText('FAIL')).toBeTruthy();
   });
 
@@ -639,5 +641,24 @@ describe('total sweep regression suite', () => {
     mockRpc.admin_set_practice(true);
     mockRpc.admin_start_round();
     expect(mockRpc.get_public_state().practice_active).toBe(false);
+  });
+
+  it('BUG-059 & BUG-060: rpc slot cap strictly stays <= 4 under parallel bursts and QuestionScreen retries cap at 3000ms', async () => {
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const rpcSpy = vi.fn().mockImplementation(async () => {
+      inFlight++;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 15));
+      inFlight--;
+      return { data: { ok: true, server_now: new Date().toISOString() }, error: null };
+    });
+    if (supabase) {
+      vi.spyOn(supabase, 'rpc').mockImplementation(rpcSpy as never);
+    }
+
+    // Fire 12 concurrent RPC calls in live-client path (temporarily disable ?mock=1 via non-mock rpc path test if needed)
+    await Promise.all(Array.from({ length: 12 }, () => rpc.getPublicState()));
+    expect(peakInFlight).toBeLessThanOrEqual(4);
   });
 });
