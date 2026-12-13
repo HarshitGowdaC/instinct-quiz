@@ -165,13 +165,7 @@ export const rpc = {
 
   async submitPracticeAnswer(token: string, option: OptionLetter) {
     if (import.meta.env.DEV && isMockMode) {
-      return {
-        ok: true,
-        is_correct: option === 'B',
-        correct_option: 'B' as OptionLetter,
-        explanation: 'Moving immediately to the highest floor keeps you above rising floodwater.',
-        server_now: new Date().toISOString(),
-      };
+      return (await getMockRpc()).submit_practice_answer(token, option);
     }
     return callRpc<{
       ok: boolean;
@@ -465,14 +459,14 @@ export const rpc = {
   },
 
   async adminPostAnnouncement(message: string) {
-    if (import.meta.env.DEV && isMockMode) return { ok: true };
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_post_announcement(message);
     return callRpc<{ ok: boolean; error?: string }>('admin_post_announcement', {
       p_message: message,
     });
   },
 
   async adminClearAnnouncement() {
-    if (import.meta.env.DEV && isMockMode) return { ok: true };
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_clear_announcement();
     return callRpc<{ ok: boolean; error?: string }>('admin_clear_announcement');
   },
 
@@ -495,7 +489,7 @@ export const rpc = {
   },
 
   async adminSetPractice(active: boolean) {
-    if (import.meta.env.DEV && isMockMode) return { ok: true };
+    if (import.meta.env.DEV && isMockMode) return (await getMockRpc()).admin_set_practice(active);
     return callRpc<{ ok: boolean; error?: string }>('admin_set_practice', { p_active: active });
   },
 

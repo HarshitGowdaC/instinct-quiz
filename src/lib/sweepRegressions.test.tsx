@@ -608,4 +608,29 @@ describe('total sweep regression suite', () => {
     expect(screen.getByText(/v13 \/ v14/i)).toBeTruthy();
     expect(screen.getByText('FAIL')).toBeTruthy();
   });
+
+  it('BUG-055: mockBackend persists Practice Q0, announcements, and recent_log end-to-end', () => {
+    const tok = mockRpc.team_login('A2B3C4', true).session_token!;
+    expect(mockRpc.admin_set_practice(true).ok).toBe(true);
+    expect(mockRpc.admin_post_announcement('Hall Wi-Fi check complete').ok).toBe(true);
+
+    const dash = mockRpc.admin_get_dashboard();
+    expect(dash.config.practice_active).toBe(true);
+    expect(dash.announcement).toBe('Hall Wi-Fi check complete');
+    expect((dash.recent_log ?? []).length).toBeGreaterThanOrEqual(2);
+
+    const teamSt = mockRpc.get_state(tok);
+    expect(teamSt.practice_active).toBe(true);
+    expect(teamSt.announcement).toBe('Hall Wi-Fi check complete');
+
+    const pq = mockRpc.get_current_question(tok);
+    expect(pq.question?.question_no).toBe(0);
+    expect(pq.question?.body).toMatch(/flash flood warning/i);
+    expect(mockRpc.submit_practice_answer(tok, 'B').is_correct).toBe(true);
+
+    expect(mockRpc.admin_clear_announcement().ok).toBe(true);
+    expect(mockRpc.admin_set_practice(false).ok).toBe(true);
+    expect(mockRpc.get_public_state().announcement).toBeNull();
+    expect(mockRpc.get_public_state().practice_active).toBe(false);
+  });
 });

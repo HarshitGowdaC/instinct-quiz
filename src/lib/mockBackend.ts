@@ -100,6 +100,8 @@ interface MockDb {
     auto_lock_on_timeout: boolean;
     show_leaderboard_to_teams: boolean;
     final_revealed: boolean;
+    practice_active: boolean;
+    announcement: string | null;
     updated_at: string;
   };
   teams: MockTeam[];
@@ -190,6 +192,8 @@ function createInitialDb(): MockDb {
       auto_lock_on_timeout: false,
       show_leaderboard_to_teams: true,
       final_revealed: false,
+      practice_active: false,
+      announcement: null,
       updated_at: new Date().toISOString(),
     },
     teams: [
@@ -776,6 +780,8 @@ export const mockRpc = {
       show_leaderboard_to_teams: db.config.show_leaderboard_to_teams,
       show_leaderboard_during_round: db.config.show_leaderboard_during_round,
       auto_lock_on_timeout: db.config.auto_lock_on_timeout,
+      practice_active: Boolean(db.config.practice_active),
+      announcement: db.config.announcement ?? null,
       results_open: db.config.results_open,
       final_revealed: db.config.final_revealed,
       final_result: db.config.final_revealed
@@ -793,6 +799,23 @@ export const mockRpc = {
     const now = Date.now();
     const team = db.teams.find((t) => t.session_token === token && t.status === 'active');
     if (!team) return { ok: false, error: 'SESSION_REPLACED', server_now: new Date().toISOString() };
+
+    if (getPhase(db) === 'lobby' && db.config.practice_active) {
+      return {
+        ok: true,
+        phase: 'lobby',
+        server_now: new Date().toISOString(),
+        question: {
+          question_no: 0,
+          display_no: 0,
+          body: 'A flash flood warning is issued while your team is in a ground-floor classroom. What do you do first?',
+          option_a: 'Wait for the water to rise before acting.',
+          option_b: 'Move to the highest floor and stay there.',
+          option_c: 'Collect your belongings from the lobby.',
+          option_d: 'Go outside to check the water level.',
+        },
+      };
+    }
 
     if (db.config.flow_mode === 'self_paced') {
       if (db.config.status !== 'question_open') {
@@ -1142,6 +1165,8 @@ export const mockRpc = {
       show_leaderboard_during_round: db.config.show_leaderboard_during_round,
       results_open: db.config.results_open,
       final_revealed: db.config.final_revealed,
+      practice_active: Boolean(db.config.practice_active),
+      announcement: db.config.announcement ?? null,
       eliminate_count: db.config.eliminate_count,
       teams_joined: db.teams.filter(
         (t) =>
@@ -1248,11 +1273,13 @@ export const mockRpc = {
       ok: true,
       server_now: new Date().toISOString(),
       phase,
-      config: db.config,
+      config: { ...db.config, practice_active: Boolean(db.config.practice_active) },
       current_question: q,
       not_locked_teams: notLocked,
       teams,
       boundary_tie: boundaryTie,
+      announcement: db.config.announcement ?? null,
+      recent_log: [...db.event_log].slice(-50).reverse(),
       health: {
         questions_count: db.questions.length,
         keys_count: db.questions.length,
@@ -1791,6 +1818,8 @@ export const mockRpc = {
     db.config.paused_remaining_ms = null;
     db.config.final_revealed = false;
     db.config.results_open = false;
+    db.config.practice_active = false;
+    db.config.announcement = null;
     db.config.question_duration_s = 60;
     db.config.round_window_minutes = 20;
     db.config.transition_ms = 1500;
@@ -1961,6 +1990,47 @@ export const mockRpc = {
   admin_export_event_log() {
     const db = loadDb();
     return { ok: true, rows: db.event_log };
+  },
+
+  admin_set_practice(active: boolean) {
+    const db = loadDb();
+    db.config.practice_active = Boolean(active);
+    logEvent(db, 'admin:mock', 'SET_PRACTICE', { active: Boolean(active) });
+    saveDb(db);
+    return { ok: true };
+  },
+
+  submit_practice_answer(token: string, option: OptionLetter) {
+    const db = loadDb();
+    const team = db.teams.find((t) => t.session_token === token && t.status === 'active');
+    if (!team) {
+      return { ok: false, error: 'SESSION_REPLACED', server_now: new Date().toISOString() };
+    }
+    return {
+      ok: true,
+      is_correct: option === 'B',
+      correct_option: 'B' as OptionLetter,
+      explanation: 'Moving immediately to the highest floor keeps you above rising floodwater.',
+      server_now: new Date().toISOString(),
+    };
+  },
+
+  admin_post_announcement(message: string) {
+    const db = loadDb();
+    const trimmed = message.trim();
+    if (!trimmed) return { ok: false, error: 'EMPTY_ANNOUNCEMENT' };
+    db.config.announcement = trimmed;
+    logEvent(db, 'admin:mock', 'POST_ANNOUNCEMENT', { message: trimmed });
+    saveDb(db);
+    return { ok: true };
+  },
+
+  admin_clear_announcement() {
+    const db = loadDb();
+    db.config.announcement = null;
+    logEvent(db, 'admin:mock', 'CLEAR_ANNOUNCEMENT');
+    saveDb(db);
+    return { ok: true };
   },
 
   admin_create_test_teams(count: number) {
