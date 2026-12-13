@@ -503,4 +503,31 @@ describe('total sweep regression suite', () => {
     expect(mockRpc.admin_reset_event('RESET').ok).toBe(true);
     expect(mockRpc.get_public_state().question_duration_s).toBe(60);
   });
+
+  it('BUG-048: post-finish pre-reveal eliminate_count & void edits recompute final_rank and eliminated flags', () => {
+    mockRpc.admin_update_scoring_and_mode({ flow_mode: 'self_paced' });
+    mockRpc.admin_set_option({ eliminate_count: 1 });
+    mockRpc.admin_start_round();
+    const tok = mockRpc.team_login('A2B3C4', true).session_token!;
+    mockRpc.team_begin_mission(tok);
+    const q = mockRpc.get_current_question(tok);
+    mockRpc.submit_answer(tok, q.question!.question_no, 'C');
+    mockRpc.admin_end_round_now();
+
+    // Verify 1 team eliminated initially via admin dashboard (public board stays hidden until results open)
+    expect(mockRpc.get_public_state().leaderboard.length).toBe(0);
+    const beforeDash = mockRpc.admin_get_dashboard();
+    expect(beforeDash.teams.filter((t) => !t.is_test && t.eliminated).length).toBe(1);
+
+    // Increase eliminate_count to 2 before revealing
+    expect(mockRpc.admin_set_option({ eliminate_count: 2 }).ok).toBe(true);
+    const afterDash = mockRpc.admin_get_dashboard();
+    expect(afterDash.teams.filter((t) => !t.is_test && t.eliminated).length).toBe(2);
+    expect(mockRpc.admin_export_leaderboard().rows.filter((r) => r.eliminated).length).toBe(2);
+
+    // Reveal locks eliminate_count and exposes the updated 2 eliminated teams publicly
+    expect(mockRpc.admin_reveal_final().ok).toBe(true);
+    expect(mockRpc.get_public_state().leaderboard.filter((r) => r.eliminated).length).toBe(2);
+    expect(mockRpc.admin_set_option({ eliminate_count: 1 }).error).toBe('ALREADY_REVEALED');
+  });
 });

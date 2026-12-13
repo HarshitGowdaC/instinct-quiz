@@ -45,9 +45,9 @@ Designed for 40–80 teams (150+ simultaneous connections) on mobile devices ove
 > **Note:** Supabase CLI and Docker were not installed in the build environment, so migrations and `supabase/tests/security_and_scoring.sql` have not been executed against a local Docker Postgres instance. Review and run them in your Supabase SQL Editor before the event.
 
 1. Open your Supabase project → **SQL Editor**.
-2. Run **`supabase/consolidated/run_all.sql`** (the single idempotent script consolidating migrations `0001` through `0013` up to Schema Version `13` — safe to run on an empty, partially migrated, or existing database without losing user data).
-   - Individual incremental migrations remain in `supabase/migrations/0001_schema_and_functions.sql` through `0013_final_sweep_fixes.sql` for auditability.
-   - If the `pg_cron` extension is enabled, `advance_event()` is optionally scheduled every 5 seconds as a backup driver for `synced` mode; the app does not depend on `pg_cron` because clients drive phase transitions safely.
+2. Run **`supabase/consolidated/run_all.sql`** (the single idempotent script consolidating migrations `0001` through `0014` up to Schema Version `14` — safe to run on an empty, partially migrated, or existing database without losing user data).
+   - Individual incremental migrations remain in `supabase/migrations/0001_schema_and_functions.sql` through `0014_recompute_finished_placements.sql` for auditability.
+   - If the `pg_cron` extension is enabled, `advance_event()` is optionally scheduled every 1 minute (`* * * * *`) as a backup driver for `synced` mode; the app does not depend on `pg_cron` because clients drive phase transitions safely.
 3. Optionally run `supabase/tests/security_and_scoring.sql` in the SQL Editor (wrapped in `BEGIN ... ROLLBACK`) to verify RLS revokes, duplicate-answer idempotency, late-submission rejection, tie-breaking, elimination counts, auto-advance, self-paced + speed scoring, pause/resume, `pg-safeupdate` resets, and duration locks.
 
 ---
@@ -91,7 +91,7 @@ Editing is automatically blocked once Question 1 has been opened.
 - **Tie-breaking & rank numbering:** `compute_leaderboard_rows` orders by `points DESC, total_ms ASC` without silently breaking identical-score/identical-time ties by team name; identical rows share a visible `TIE` marker, and the admin dashboard checks the elimination cutoff boundary for ties and surfaces manual override / audience tiebreaker controls (see `docs/DECISIONS.md`).
 - **Session activity window:** Both `teams_joined` count and the takeover prompt use `last_seen_at > now() - interval '45 seconds'`, matching the 10-second heartbeat and 45-second dead-device threshold.
 - **Leaderboard cache:** `get_cached_leaderboard` caches the computed JSONB leaderboard for 1 second in `leaderboard_cache` and force-refreshes on `admin_open_question`, `admin_end_question`, `admin_finish`, and team removals/overrides.
-- **CSP in `index.html`:** Allows `'self'` scripts and `https://*.supabase.co` / `wss://*.supabase.co` connections; `style-src 'unsafe-inline'` is retained for Vite/Tailwind runtime styles.
+- **Production CSP (`vite.config.ts` & `vercel.json`):** Allows `'self'` scripts and `https://*.supabase.co` / `wss://*.supabase.co` connections; `style-src 'unsafe-inline'` is retained for Tailwind runtime styles, and CSP is injected only in production builds so `vite dev` HMR stays clean.
 
 ---
 
@@ -116,7 +116,7 @@ Editing is automatically blocked once Question 1 has been opened.
 4. `vercel.json` automatically configures SPA rewrites (`/admin`, `/screen` work on refresh), immutable caching on `/assets/*`, and strict security headers (`Content-Security-Policy`, `X-Content-Type-Options`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`).
 
 ### Deploy Checklist
-- [ ] `supabase/consolidated/run_all.sql` applied in Supabase SQL Editor (`schema_version = 13`).
+- [ ] `supabase/consolidated/run_all.sql` applied in Supabase SQL Editor (`schema_version = 14`).
 - [ ] Admin user UUID inserted into `public.admin_users` / `public.staff_users`.
 - [ ] `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` set in Vercel (no service-role key).
 - [ ] Verified `/`, `/admin`, and `/screen` load and refresh cleanly on the deployed Vercel URL.
@@ -128,7 +128,7 @@ Editing is automatically blocked once Question 1 has been opened.
 
 - [ ] **Supabase Plan:** Use a Supabase plan that supports **at least 200 concurrent Realtime connections** for event day (Pro plan or higher recommended for 80 teams + projector + admin).
 - [ ] **Full Rehearsal:** Run a full rehearsal using `/admin` → **REHEARSAL** (run self-paced or synced 3x rehearsal, finish, reveal, then **DELETE TEST DATA** and **RESET EVENT** — reset restores `60s` question duration and `20m` window defaults).
-- [ ] **Pre-Event Health Check:** Open `/admin` → **HEALTH CHECK** and confirm all checks are green (`PASS`, including Schema v13).
+- [ ] **Pre-Event Health Check:** Open `/admin` → **HEALTH CHECK** and confirm all checks are green (`PASS`, including Schema v14).
 - [ ] **Print Codes:** Print and cut team code cards from `/admin` → **PRINT CODES**.
 - [ ] **Projector Setup:** Open `/screen` in full-screen mode (`F11`) on the hall projector.
 - [ ] **Mid-Event Backups:** Use **LEADERBOARD CSV**, **ANSWERS CSV**, and **EVENT LOG CSV** on `/admin` anytime for offline backups.

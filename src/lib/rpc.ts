@@ -142,8 +142,8 @@ export const rpc = {
     if (import.meta.env.DEV && isMockMode) {
       return {
         ok: true,
-        version: 12,
-        required_version: 12,
+        version: 14,
+        required_version: 14,
         up_to_date: true,
         missing_rpcs: [],
         server_now: new Date().toISOString(),

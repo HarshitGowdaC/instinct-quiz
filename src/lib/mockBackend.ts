@@ -346,9 +346,26 @@ function ensureProgress(db: MockDb, teamId: string): MockTeamProgress {
 
 function finalizeMockRound(db: MockDb) {
   if (db.config.status === 'finished') return;
+  recomputeFinishedPlacements(db, true);
+  db.config.status = 'finished';
+  db.config.flow_phase = 'finished';
+  db.config.phase_ends_at = null;
+  db.config.paused = false;
+  db.config.paused_at = null;
+  db.config.paused_remaining_ms = null;
+}
+
+function recomputeFinishedPlacements(db: MockDb, force = false) {
+  if (!force && (db.config.status !== 'finished' || db.config.final_revealed)) return;
   const lb = computeLeaderboard(db, false);
   const elim = lb.length < db.config.eliminate_count + 1 ? 0 : db.config.eliminate_count;
   const cutoff = lb.length - elim;
+  db.teams.forEach((t) => {
+    if (t.is_test) {
+      t.final_rank = null;
+      t.eliminated = null;
+    }
+  });
   lb.forEach((entry) => {
     const t = db.teams.find((tm) => tm.id === entry.team_id);
     if (t) {
@@ -356,12 +373,6 @@ function finalizeMockRound(db: MockDb) {
       t.eliminated = elim > 0 && entry.rank > cutoff;
     }
   });
-  db.config.status = 'finished';
-  db.config.flow_phase = 'finished';
-  db.config.phase_ends_at = null;
-  db.config.paused = false;
-  db.config.paused_at = null;
-  db.config.paused_remaining_ms = null;
 }
 
 function advanceTeamLazy(db: MockDb, teamId: string, now: number) {
@@ -489,6 +500,9 @@ function computeLeaderboard(db: MockDb, includeTest = false): LeaderboardEntry[]
   rows.sort((a, b) => {
     if (b.points !== a.points) return b.points - a.points;
     if (a.total_ms !== b.total_ms) return a.total_ms - b.total_ms;
+    const ra = a.final_rank ?? 999999;
+    const rb = b.final_rank ?? 999999;
+    if (ra !== rb) return ra - rb;
     return a.team_name.localeCompare(b.team_name);
   });
 
@@ -497,7 +511,7 @@ function computeLeaderboard(db: MockDb, includeTest = false): LeaderboardEntry[]
       (other, oIdx) => oIdx !== idx && other.points === r.points && other.total_ms === r.total_ms
     );
     return {
-      rank: r.final_rank ?? idx + 1,
+      rank: idx + 1,
       team_id: r.team_id,
       team_name: r.team_name,
       points: r.points,
@@ -1655,6 +1669,7 @@ export const mockRpc = {
     const db = loadDb();
     const q = db.questions.find((qq) => qq.question_no === questionNo);
     if (q) q.is_void = isVoid;
+    recomputeFinishedPlacements(db);
     saveDb(db);
     return { ok: true };
   },
@@ -1682,16 +1697,9 @@ export const mockRpc = {
     if (!(db.config.current_question_no === 15 && phase === 'closed')) {
       return { ok: false, error: 'Q15_NOT_CLOSED' };
     }
+    recomputeFinishedPlacements(db, true);
     const lb = computeLeaderboard(db, false);
     const elim = lb.length < db.config.eliminate_count + 1 ? 0 : db.config.eliminate_count;
-    const cutoff = lb.length - elim;
-    lb.forEach((entry) => {
-      const t = db.teams.find((tm) => tm.id === entry.team_id);
-      if (t) {
-        t.final_rank = entry.rank;
-        t.eliminated = elim > 0 && entry.rank > cutoff;
-      }
-    });
     db.config.status = 'finished';
     db.config.flow_phase = 'finished';
     db.config.phase_ends_at = null;
@@ -1705,6 +1713,7 @@ export const mockRpc = {
   admin_reveal_final() {
     const db = loadDb();
     if (db.config.status !== 'finished') return { ok: false, error: 'NOT_FINISHED' };
+    recomputeFinishedPlacements(db);
     db.config.final_revealed = true;
     logEvent(db, 'admin:mock', 'REVEAL_FINAL');
     saveDb(db);
@@ -1746,6 +1755,7 @@ export const mockRpc = {
     if (opts.auto_lock !== undefined) db.config.auto_lock_on_timeout = opts.auto_lock;
     if (opts.duration_s !== undefined) db.config.question_duration_s = opts.duration_s;
     if (opts.eliminate_count !== undefined) db.config.eliminate_count = opts.eliminate_count;
+    recomputeFinishedPlacements(db);
     saveDb(db);
     return { ok: true };
   },

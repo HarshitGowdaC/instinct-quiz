@@ -4,7 +4,7 @@
 
 | Time | Action |
 | :--- | :--- |
-| **T - 60 min** | Open `/admin` on host laptop, sign in, open **HEALTH CHECK** tab, confirm all checks show `PASS` (including Database Schema v13). |
+| **T - 60 min** | Open `/admin` on host laptop, sign in, open **HEALTH CHECK** tab, confirm all checks show `PASS` (including Database Schema v14). |
 | **T - 45 min** | Open `/screen` on the hall projector laptop in full-screen (`F11`). Confirm the join URL and `UNITS ONLINE: 0` are visible. |
 | **T - 30 min** | Brief volunteers with `docs/VOLUNTEER_GUIDE.md`. Hand out printed A4 team code cards. |
 | **T - 15 min** | Instruct teams to connect to venue Wi-Fi, open the join URL, and enter their 6-character code. Watch `UNITS ONLINE` climb on `/admin` and `/screen`. |

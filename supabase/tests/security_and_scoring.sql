@@ -306,6 +306,16 @@ begin
   assert (select question_duration_s from public.config where id = 1) = 60, 'Reset must restore default 60s duration';
   assert (select round_window_minutes from public.config where id = 1) = 20, 'Reset must restore default 20m window';
   assert (select transition_ms from public.config where id = 1) = 1500, 'Reset must restore default 1500ms transition';
+
+  -- 14. Post-finish eliminate_count & score changes recompute placements before reveal
+  perform public.admin_update_scoring_and_mode('synced', 'flat', 500, 500, 20, 0, false);
+  perform public.admin_set_option(null, null, 60, 1);
+  perform public.admin_start_round();
+  perform public.admin_end_round_now();
+  assert (public.admin_set_option(null, null, null, 2)->>'ok')::boolean = true, 'Post-finish pre-reveal eliminate_count edit must succeed';
+  assert (select count(*) from public.teams where is_test = false and status = 'active' and eliminated = true) = 2, 'Updated eliminate_count=2 must recompute eliminated count to 2';
+  assert (public.admin_reveal_final()->>'ok')::boolean = true, 'Reveal final must succeed';
+  assert (public.admin_set_option(null, null, null, 1)->>'error') = 'ALREADY_REVEALED', 'Cannot alter eliminate_count after reveal';
 end $$;
 
 rollback;

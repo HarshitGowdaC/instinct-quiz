@@ -111,6 +111,7 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
       case 'PAUSE_OR_FINISH_REQUIRED':
         return 'Pause or finish the live event before resetting.';
       case 'ALREADY_STARTED':
+        return 'Round has already started.';
       case 'ALREADY_REVEALED':
         return 'Eliminations have already been revealed.';
       case 'INVALID_DURATION':
@@ -1074,7 +1075,7 @@ export function AdminDashboard({ data, onRefresh }: AdminDashboardProps) {
                   type="button"
                   size="sm"
                   variant="secondary"
-                  disabled={busy}
+                  disabled={busy || config.final_revealed}
                   onClick={() =>
                     void runAction(
                       () =>

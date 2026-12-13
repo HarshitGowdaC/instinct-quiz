@@ -3,7 +3,7 @@
 Complete every item at least **24 hours before** the event:
 
 - [ ] **Wake Supabase Project:** Open the Supabase dashboard 24 hours before the event (free projects pause after inactivity). Confirm region (`ap-south-1` Mumbai recommended) and connection limits.
-- [ ] **Consolidated Migration Applied:** Run `supabase/consolidated/run_all.sql` in the Supabase SQL Editor and confirm `/admin` → **HEALTH CHECK** shows Schema Version `13` (green, no out-of-date banner).
+- [ ] **Consolidated Migration Applied:** Run `supabase/consolidated/run_all.sql` in the Supabase SQL Editor and confirm `/admin` → **HEALTH CHECK** shows Schema Version `14` (green, no out-of-date banner).
 - [ ] **Staff & Admin Logins Created:** Create the host `admin` and ~15 `volunteer` accounts in Supabase Auth + `public.staff_users`. Test `/admin/staff`.
 - [ ] **Import Teams:** Upload the final teams CSV in `/admin` → **TEAMS** (preview rows before confirming).
 - [ ] **Print Team Codes:** Print and cut A4 QR cards (8 per page) from `/admin` → **PRINT CODES** (keep a spare master list at the host desk).
