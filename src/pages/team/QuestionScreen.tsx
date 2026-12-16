@@ -61,6 +61,7 @@ export function QuestionScreen({
 }: QuestionScreenProps) {
   const [selected, setSelected] = useState<OptionLetter | null>(serverLockedOption);
   const [lockedOption, setLockedOption] = useState<OptionLetter | null>(serverLockedOption);
+  const [skipped, setSkipped] = useState(false);
   const [forfeiting, setForfeiting] = useState(false);
   const [privacyShield, setPrivacyShield] = useState(false);
   const forfeitRef = useRef<'pending' | 'sending' | 'done' | null>(null);
@@ -75,6 +76,7 @@ export function QuestionScreen({
   useEffect(() => {
     setSelected(serverLockedOption);
     setLockedOption(serverLockedOption);
+    setSkipped(false);
     setSending(false);
     setStatusMsg(null);
     autoSubmittedRef.current = false;
@@ -102,7 +104,7 @@ export function QuestionScreen({
   }, [endsAt, paused]);
 
   const attemptSubmit = useCallback(
-    async (opt: OptionLetter, attempt = 0) => {
+    async (opt: OptionLetter | 'SKIP', attempt = 0) => {
       if (!question || paused || forfeitRef.current) return;
       setSending(true);
       setStatusMsg('Transmitting lock to server...');
@@ -113,6 +115,7 @@ export function QuestionScreen({
           const finalOpt = res.option ?? null;
           setLockedOption(finalOpt);
           setSelected(finalOpt);
+          setSkipped(finalOpt === null);
           setSending(false);
           setStatusMsg(null);
           if (finalOpt) onLocked(finalOpt, res.all_active_locked);
@@ -212,7 +215,7 @@ export function QuestionScreen({
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
-        if (paused || expired || serverHasLocked || lockedOption || forfeitRef.current) return;
+        if (paused || expired || serverHasLocked || lockedOption || skipped || forfeitRef.current) return;
         forfeitRef.current = 'pending';
         setForfeiting(true);
         onForfeitWarning('You left the quiz. Your current question is being skipped.');
@@ -231,13 +234,14 @@ export function QuestionScreen({
       window.removeEventListener('online', retryWhenOnline);
       window.clearInterval(retryTimer);
     };
-  }, [expired, forfeiting, lockedOption, onForfeitRecorded, onForfeitWarning, onSessionReplaced, paused, question, serverHasLocked, token]);
+  }, [expired, forfeiting, lockedOption, onForfeitRecorded, onForfeitWarning, onSessionReplaced, paused, question, serverHasLocked, skipped, token]);
 
   const handleExpire = useCallback(() => {
     setExpired(true);
     if (
       autoLockOnTimeout &&
       selected &&
+      !serverHasLocked &&
       !lockedOption &&
       !sending &&
       !autoSubmittedRef.current
@@ -245,7 +249,7 @@ export function QuestionScreen({
       autoSubmittedRef.current = true;
       void attemptSubmit(selected, 0);
     }
-  }, [attemptSubmit, autoLockOnTimeout, lockedOption, selected, sending]);
+  }, [attemptSubmit, autoLockOnTimeout, lockedOption, selected, sending, serverHasLocked]);
 
   if (!question) {
     return (
@@ -258,7 +262,7 @@ export function QuestionScreen({
     );
   }
 
-  const isLocked = serverHasLocked || lockedOption !== null;
+  const isLocked = skipped || serverHasLocked || lockedOption !== null;
   const inputsDisabled = isLocked || sending || expired || paused || forfeiting || privacyShield;
 
   const shownNumber = displayNo ?? question.display_no ?? question.question_no;
@@ -352,7 +356,14 @@ export function QuestionScreen({
       </div>
 
       <div className="sticky bottom-0 z-20 pt-2 pb-1 bg-[var(--bg-console)]/95 backdrop-blur-xs">
-        {forfeiting || (serverHasLocked && !lockedOption) ? (
+        {skipped ? (
+          <Toast
+            tone="amber"
+            message={flowMode === 'self_paced'
+              ? 'Question skipped. Moving to the next screen...'
+              : 'Question skipped. Waiting for the next question.'}
+          />
+        ) : forfeiting || (serverHasLocked && !lockedOption) ? (
           <Toast tone="amber" message="This question is closed for your team." />
         ) : isLocked ? (
           flowMode === 'self_paced' ? (
@@ -388,6 +399,15 @@ export function QuestionScreen({
               className="min-h-[56px] text-base"
             >
               {sending ? 'SENDING...' : selected ? `LOCK ANSWER (${selected})` : 'LOCK ANSWER'}
+            </Button>
+            <Button
+              type="button"
+              fullWidth
+              variant="secondary"
+              disabled={inputsDisabled}
+              onClick={() => void attemptSubmit('SKIP')}
+            >
+              Skip question
             </Button>
           </div>
         )}

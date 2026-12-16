@@ -45,8 +45,8 @@ Designed for 40–80 teams (150+ simultaneous connections) on mobile devices ove
 > **Note:** Supabase CLI and Docker were not installed in the build environment, so migrations and `supabase/tests/security_and_scoring.sql` have not been executed against a local Docker Postgres instance. Review and run them in your Supabase SQL Editor before the event.
 
 1. Open your Supabase project → **SQL Editor**.
-2. Run **`supabase/consolidated/run_all.sql`** (the single idempotent script consolidating migrations `0001` through `0015` up to Schema Version `15` — safe to run on an empty, partially migrated, or existing database without losing user data).
-   - Individual incremental migrations remain in `supabase/migrations/0001_schema_and_functions.sql` through `0015_security_hardening_privileges.sql` for auditability.
+2. For a new database, run **`supabase/consolidated/run_all.sql`**. For an existing database, apply any missing migrations through `0016_question_forfeit.sql` before deploying the Skip feature.
+   - Individual incremental migrations are in `supabase/migrations/`.
    - If the `pg_cron` extension is enabled, `advance_event()` is optionally scheduled every 1 minute (`* * * * *`) as a backup driver for `synced` mode; the app does not depend on `pg_cron` because clients drive phase transitions safely.
 3. Optionally run `supabase/tests/security_and_scoring.sql` in the SQL Editor (wrapped in `BEGIN ... ROLLBACK`) to verify RLS revokes, duplicate-answer idempotency, late-submission rejection, tie-breaking, elimination counts, auto-advance, self-paced + speed scoring, pause/resume, `pg-safeupdate` resets, and duration locks.
 
@@ -78,7 +78,7 @@ Vanguard,"Rohan, Meera, Sid"
 Each team receives a unique 6-character code from the unambiguous alphabet `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (no `0`, `O`, `1`, `I`, `L`). Use `/admin` → **PRINT CODES** to print A4 cut-friendly cards.
 
 ### Questions CSV
-15 crisis questions are already seeded by `0002_seed_questions.sql` (also saved in `seed/questions.csv`). To replace them before the quiz starts, go to `/admin` → **QUESTIONS** and upload a 15-row CSV with columns:
+To install a private question bank before the quiz starts, go to `/admin` → **QUESTIONS** and upload a 15-row CSV. Keep the event CSV outside version control. The CSV columns are:
 ```
 question_no,question,option_a,option_b,option_c,option_d,correct_option,explanation
 ```
@@ -115,8 +115,14 @@ Editing is automatically blocked once Question 1 has been opened.
    - `VITE_SUPABASE_ANON_KEY` = your Supabase anon/public key
 4. `vercel.json` automatically configures SPA rewrites (`/admin`, `/screen` work on refresh), immutable caching on `/assets/*`, and strict security headers (`Content-Security-Policy`, `X-Content-Type-Options`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`).
 
+### Deploy on Netlify
+
+Connect the GitHub repository in Netlify. The checked-in `netlify.toml` builds the app to `dist`, and `public/_redirects` keeps direct links such as `/admin` working.
+
+Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in the Netlify build environment. The admin signs in with the existing Supabase Auth account. Load the private question bank into Supabase before running Round 1.
+
 ### Deploy Checklist
-- [ ] `supabase/consolidated/run_all.sql` applied in Supabase SQL Editor (`schema_version = 15`).
+- [ ] `supabase/consolidated/run_all.sql` applied in Supabase SQL Editor (`schema_version = 16`).
 - [ ] Admin user UUID inserted into `public.admin_users` / `public.staff_users`.
 - [ ] `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` set in Vercel (no service-role key).
 - [ ] Verified `/`, `/admin`, and `/screen` load and refresh cleanly on the deployed Vercel URL.

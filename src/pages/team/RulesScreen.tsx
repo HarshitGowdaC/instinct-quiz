@@ -43,6 +43,10 @@ export function RulesScreen({
             )}
           </li>
           <li>
+            <strong>Skip question:</strong> Skip an unanswered question for zero points.
+            Skips are final.
+          </li>
+          <li>
             <strong>One device per team:</strong> If your phone dies, log in on another device and
             confirm takeover to resume at your exact position.
           </li>

@@ -184,6 +184,37 @@ describe('total sweep regression suite', () => {
     expect(screen.getByRole('button', { name: /LOCK ANSWER \(A\)/i })).toBeTruthy();
   });
 
+  it('lets a team skip without choosing an answer and locks the question', async () => {
+    const submit = vi.spyOn(rpc, 'submitAnswer').mockResolvedValue({
+      ok: true, status: 'LOCKED', server_now: new Date().toISOString(),
+    });
+    const refresh = vi.fn();
+    render(
+      <QuestionScreen
+        token="team-token"
+        teamName="Alpha"
+        flowMode="self_paced"
+        question={{ question_no: 4, body: 'Scenario', option_a: 'A1', option_b: 'B1', option_c: 'C1', option_d: 'D1' }}
+        endsAt={new Date(Date.now() + 30_000).toISOString()}
+        durationS={60}
+        graceMs={1500}
+        autoLockOnTimeout
+        serverLockedOption={null}
+        connected
+        onLocked={vi.fn()}
+        onSessionReplaced={vi.fn()}
+        onForfeitRecorded={refresh}
+      />
+    );
+
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Skip question' })));
+
+    expect(submit).toHaveBeenCalledExactlyOnceWith('team-token', 4, 'SKIP');
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(screen.getByText(/Question skipped/)).toBeTruthy();
+    expect((screen.getByRole('button', { name: /A1/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('warns and forfeits the displayed question once when the quiz tab is hidden', async () => {
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
     const submit = vi.spyOn(rpc, 'submitAnswer').mockResolvedValue({
