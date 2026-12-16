@@ -8,6 +8,8 @@ interface LoginScreenProps {
   onSuccess: (session: TeamSession) => void;
 }
 
+const ROUNDS = ['The Instinct', 'The Safe Point', 'The Extraction'];
+
 export function LoginScreen({ onSuccess }: LoginScreenProps) {
   const [code, setCode] = useState('');
   const [loading, setLoading] = useState(false);
@@ -80,33 +82,41 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
 
   return (
     <section className="wayout-entry">
-      <div className="instinct-hero">
-          <p className="font-mono-tech text-xs font-bold uppercase tracking-widest text-[var(--accent-amber)] mb-3">
-            Round 1 · Qualification quiz
-          </p>
-          <h1 className="instinct-wordmark">
-            Instinct
-          </h1>
-      </div>
-      <div className="instinct-signin space-y-5">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight">Team sign-in</h2>
-          <p className="mt-2 text-sm text-[var(--text-muted)]">Enter the code your team received at check-in.</p>
+      <div className="instinct-entry-art">
+        <img src="/wayout-doorway.jpg" alt="" width={1536} height={1024} fetchPriority="high" />
+        <div className="wayout-masthead">
+          <p className="wayout-institute">Don Bosco Institute of Technology</p>
+          <p>Department of Computer Science and Engineering</p>
+          <p className="wayout-organizer">AWS Student Builder Group, DBIT</p>
         </div>
-        <details className="rounded-lg border border-[var(--border-hairline)] px-3 py-2 text-sm">
-          <summary className="cursor-pointer font-semibold">Android setup before Round 1</summary>
-          <p className="mt-2 text-[var(--text-muted)]">
-            Open your phone’s Settings, search for Circle to Search, and switch it off if available.
-            A volunteer can check the setting before you start.
+        <div className="instinct-entry-title">
+          <h1 className="instinct-wordmark">Way<span>Out</span></h1>
+          <p className="wayout-motto">Every decision <strong>counts</strong></p>
+        </div>
+        <ol className="wayout-rounds" aria-label="Event rounds">
+          {ROUNDS.map((name, index) => (
+            <li key={name} aria-current={index === 0 ? 'step' : undefined}>
+              <span className="wayout-round-number" aria-hidden="true">0{index + 1}</span>
+              <span className="sr-only">Round {index + 1} </span>
+              {name}
+            </li>
+          ))}
+        </ol>
+      </div>
+      <div className="instinct-signin">
+        <div>
+          <h2 className="wayout-signin-title">Team sign-in</h2>
+          <p className="mt-1.5 text-sm leading-relaxed text-[var(--text-muted)]">
+            Enter your six-character team code from check-in.
           </p>
-        </details>
+        </div>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label
               htmlFor="team-code-input"
               className="block font-mono-tech text-[11px] font-bold uppercase tracking-widest text-[var(--text-muted)] mb-2"
             >
-              6-CHARACTER TEAM CODE
+              Team code
             </label>
             <input
               id="team-code-input"
@@ -119,8 +129,9 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
               value={code}
               onPaste={handlePaste}
               onChange={(e) => handleCodeChange(e.target.value)}
-              placeholder="A2B3C4"
-              className="w-full border border-[var(--border-hairline)] focus:border-[var(--accent-amber)] bg-[var(--bg-console)] px-3 py-4 text-center font-mono-tech text-3xl font-bold tracking-[0.35em] uppercase text-[var(--text-primary)] placeholder:text-[var(--text-muted)]/40 focus:outline-none"
+              aria-invalid={Boolean(error)}
+              placeholder="······"
+              className="instinct-code-input"
             />
           </div>
 
@@ -166,19 +177,24 @@ export function LoginScreen({ onSuccess }: LoginScreenProps) {
             <Button
               type="submit"
               fullWidth
-              disabled={loading || code.length < 6}
-              className="min-h-[56px] text-base"
+              disabled={loading}
+              className="instinct-join-button"
             >
-              {loading ? 'Verifying…' : 'Join Round 1'}
+              <span>{loading ? 'Verifying…' : 'Join Round 1'}</span>
+              {!loading && <span aria-hidden="true">→</span>}
             </Button>
           )}
         </form>
 
-        <div className="border-t border-[var(--border-hairline)] pt-3 space-y-1 text-center font-mono-tech text-xs text-[var(--text-muted)]">
-          <p>Lost your code? Ask a volunteer.</p>
-          <p className="text-[10px]">
-            Privacy: Only your team name and quiz responses are stored for event scoring.
-          </p>
+        <div className="instinct-signin-help">
+          <p className="text-sm text-[var(--text-muted)]">Lost your code? Ask a volunteer.</p>
+          <details className="text-sm">
+            <summary className="cursor-pointer font-semibold">Android setup before Round 1</summary>
+            <p className="mt-2 leading-relaxed text-[var(--text-muted)]">
+              Open your phone’s Settings, search for Circle to Search, and switch it off if available.
+              A volunteer can check the setting before you start.
+            </p>
+          </details>
         </div>
       </div>
     </section>

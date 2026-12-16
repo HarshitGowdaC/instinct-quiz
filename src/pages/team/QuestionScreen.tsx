@@ -272,34 +272,47 @@ export function QuestionScreen({
       {privacyShield && (
         <div aria-hidden="true" className="fixed inset-0 z-[100] bg-black" data-testid="quiz-privacy-shield" />
       )}
-      <div className="border border-[var(--border-hairline)] bg-[var(--bg-panel)] px-3.5 py-2 flex items-center justify-between gap-2 font-mono-tech text-[11px] uppercase tracking-wider">
-        <span className="truncate font-bold text-[var(--text-primary)]">{teamName}</span>
-        <span className="font-bold text-[var(--accent-amber)] shrink-0">
-          Question {shownNumber} of 15
-        </span>
-        <span className="flex items-center gap-1.5 shrink-0 text-[var(--text-muted)]">
-          <span
-            className={`inline-block w-2 h-2 rounded-full ${
-              paused
-                ? 'bg-[var(--accent-amber)]'
-                : connected
-                ? 'bg-[var(--accent-green)]'
-                : 'bg-[var(--accent-amber)]'
-            }`}
-          />
-          {paused
-            ? 'PAUSED'
-            : !connected
-            ? 'OFFLINE'
-            : latencyMs !== null && latencyMs >= 800
-            ? `SLOW (${latencyMs}ms)`
-            : latencyMs !== null
-            ? `OK (${latencyMs}ms)`
-            : 'OK'}
-        </span>
-      </div>
-
       <Panel>
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="truncate text-sm font-semibold text-[var(--text-primary)]">{teamName}</p>
+            <p className="mt-0.5 font-mono-tech text-xs font-bold text-[var(--accent-amber)]">
+              Question {shownNumber} of 15
+            </p>
+          </div>
+          <span className="flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-hairline)] px-2.5 py-1 font-mono-tech text-[10px] text-[var(--text-muted)]">
+            <span
+              className={`inline-block w-2 h-2 rounded-full ${
+                paused
+                  ? 'bg-[var(--accent-amber)]'
+                  : connected
+                  ? 'bg-[var(--accent-green)]'
+                  : 'bg-[var(--accent-amber)]'
+              }`}
+            />
+            {paused
+              ? 'PAUSED'
+              : !connected
+              ? 'OFFLINE'
+              : latencyMs !== null && latencyMs >= 800
+              ? `SLOW (${latencyMs}ms)`
+              : 'CONNECTED'}
+          </span>
+        </div>
+        <div aria-hidden="true" className="mb-4 flex gap-1">
+          {Array.from({ length: 15 }, (_, index) => (
+            <span
+              key={index}
+              className={`h-1 flex-1 rounded-full ${
+                index + 1 === shownNumber
+                  ? 'bg-[var(--accent-amber)]'
+                  : index + 1 < shownNumber
+                    ? 'bg-[var(--accent-amber)]/40'
+                    : 'bg-[var(--border-hairline)]'
+              }`}
+            />
+          ))}
+        </div>
         <Timer
           endsAt={endsAt}
           durationS={durationS}
@@ -308,7 +321,7 @@ export function QuestionScreen({
           paused={paused}
           pausedRemainingMs={pausedRemainingMs}
           onExpire={handleExpire}
-          size="hero"
+          size="compact"
         />
       </Panel>
 
@@ -318,44 +331,46 @@ export function QuestionScreen({
         </p>
       )}
       <div className={privacyShield ? 'invisible select-none' : 'select-none'} onContextMenu={(e) => e.preventDefault()}>
-      <Panel
-        label="SCENARIO"
-        rightSlot={
-          isLocked ? (
-            <Badge tone="green">LOCKED</Badge>
-          ) : selected ? (
-            <Badge tone="amber">SELECTED: {selected}</Badge>
-          ) : null
-        }
-      >
-        <p className="font-sans-body text-[18px] sm:text-xl font-semibold leading-snug text-[var(--text-primary)] mb-4">
-          {question.body}
-        </p>
+        <Panel
+          label="QUESTION"
+          rightSlot={
+            skipped ? (
+              <Badge tone="amber">SKIPPED</Badge>
+            ) : isLocked ? (
+              <Badge tone="green">LOCKED</Badge>
+            ) : selected ? (
+              <Badge tone="amber">SELECTED: {selected}</Badge>
+            ) : null
+          }
+        >
+          <h2 id="round-question" className="mb-4 font-sans-body text-xl font-semibold leading-snug text-[var(--text-primary)] sm:text-2xl">
+            {question.body}
+          </h2>
 
-        <div className="space-y-2.5">
-          {OPTIONS.map(({ key, field }) => {
-            const isSelected = selected === key;
-            const isThisLocked = lockedOption === key;
-            return (
-              <OptionCard
-                key={key}
-                letter={key}
-                text={String(question[field])}
-                selected={isSelected}
-                locked={isThisLocked}
-                dimmed={inputsDisabled && !isSelected && !isThisLocked}
-                disabled={inputsDisabled}
-                onSelect={() => {
-                  if (!inputsDisabled) setSelected(key);
-                }}
-              />
-            );
-          })}
-        </div>
-      </Panel>
+          <div role="group" aria-labelledby="round-question" className="space-y-2.5">
+            {OPTIONS.map(({ key, field }) => {
+              const isSelected = selected === key;
+              const isThisLocked = lockedOption === key;
+              return (
+                <OptionCard
+                  key={key}
+                  letter={key}
+                  text={String(question[field])}
+                  selected={isSelected}
+                  locked={isThisLocked}
+                  dimmed={inputsDisabled && !isSelected && !isThisLocked}
+                  disabled={inputsDisabled}
+                  onSelect={() => {
+                    if (!inputsDisabled) setSelected(key);
+                  }}
+                />
+              );
+            })}
+          </div>
+        </Panel>
       </div>
 
-      <div className="sticky bottom-0 z-20 pt-2 pb-1 bg-[var(--bg-console)]/95 backdrop-blur-xs">
+      <div className="sticky bottom-0 z-20 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-console)]/95 p-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] shadow-lg backdrop-blur-sm">
         {skipped ? (
           <Toast
             tone="amber"
@@ -388,27 +403,28 @@ export function QuestionScreen({
         ) : (
           <div className="space-y-2">
             {statusMsg && <Toast tone="amber" message={statusMsg} />}
-            <Button
-              type="button"
-              fullWidth
-              variant="primary"
-              disabled={!selected || inputsDisabled}
-              onClick={() => {
-                if (selected) void attemptSubmit(selected, 0);
-              }}
-              className="min-h-[56px] text-base"
-            >
-              {sending ? 'SENDING...' : selected ? `LOCK ANSWER (${selected})` : 'LOCK ANSWER'}
-            </Button>
-            <Button
-              type="button"
-              fullWidth
-              variant="secondary"
-              disabled={inputsDisabled}
-              onClick={() => void attemptSubmit('SKIP')}
-            >
-              Skip question
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="primary"
+                disabled={!selected || inputsDisabled}
+                onClick={() => {
+                  if (selected) void attemptSubmit(selected, 0);
+                }}
+                className="min-w-[10rem] flex-1 text-base"
+              >
+                {sending ? 'SENDING...' : selected ? `LOCK ANSWER (${selected})` : 'LOCK ANSWER'}
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                className="grow sm:grow-0"
+                disabled={inputsDisabled}
+                onClick={() => void attemptSubmit('SKIP')}
+              >
+                Skip question
+              </Button>
+            </div>
           </div>
         )}
       </div>

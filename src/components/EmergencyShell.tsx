@@ -6,6 +6,7 @@ interface EmergencyShellProps {
   reconnecting?: boolean;
   wide?: boolean;
   landing?: boolean;
+  participant?: boolean;
 }
 
 export function WarningIcon({ className = 'w-5 h-5' }: { className?: string }) {
@@ -31,9 +32,10 @@ export function EmergencyShell({
   reconnecting = false,
   wide = false,
   landing = false,
+  participant = false,
 }: EmergencyShellProps) {
   return (
-    <div className="min-h-dvh flex flex-col bg-[var(--bg-console)] text-[var(--text-primary)] wayout-shell">
+    <div className={`min-h-dvh flex flex-col bg-[var(--bg-console)] text-[var(--text-primary)] wayout-shell${participant ? ' wayout-participant' : ''}`}>
       <header className="no-print bg-[var(--bg-panel)] border-b border-[var(--border-hairline)] px-3 sm:px-5 py-2.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <span className="instinct-brand">WayOut</span>

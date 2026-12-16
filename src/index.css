@@ -84,15 +84,242 @@
   background: linear-gradient(90deg, var(--accent-amber), #9282ff 60%, transparent);
 }
 
+.wayout-participant {
+  color-scheme: light;
+  --bg-console: #f8ead2;
+  --bg-panel: #fff7e9;
+  --bg-elevated: #f2dfbf;
+  --border-hairline: #d6bb98;
+  --accent-amber: #891e28;
+  --accent-red: #a2212c;
+  --accent-green: #17634b;
+  --text-primary: #242a25;
+  --text-muted: #65513e;
+  background-image: radial-gradient(ellipse at 50% 6%, #fff7e9, transparent 64rem);
+}
+
+.wayout-participant .wayout-rule {
+  background: linear-gradient(90deg, #891e28, #c29050 45%, #891e28);
+}
+
+.wayout-participant .instinct-brand {
+  background: var(--accent-amber);
+  color: var(--bg-panel);
+}
+
 .wayout-entry {
+  max-width: 67rem;
+  margin-inline: auto;
+}
+
+.instinct-entry-art {
+  position: relative;
+  isolation: isolate;
   display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  margin-block: clamp(1rem, 6vh, 5rem);
+  justify-items: center;
   overflow: hidden;
+  border: 1px solid #c39e72;
+  padding: clamp(1rem, 3vw, 1.5rem);
+  text-align: center;
+}
+
+.instinct-entry-art img {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 44%;
+}
+
+.instinct-entry-art::before {
+  position: absolute;
+  inset: 0.43rem;
+  z-index: -1;
+  border: 1px solid #ae784a55;
+  pointer-events: none;
+  content: '';
+}
+
+.wayout-masthead {
+  width: min(100%, 49rem);
+  border-bottom: 1px solid #a97141a0;
+  padding: 0 0.5rem 0.85rem;
+  font-size: clamp(0.68rem, 1.5vw, 0.9rem);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.wayout-institute {
+  margin-bottom: 0.45rem;
+  font: 400 clamp(1.1rem, 4vw, 2.65rem)/1.05 var(--font-display);
+  letter-spacing: 0.025em;
+  text-transform: uppercase;
+  text-wrap: balance;
+}
+
+.wayout-organizer {
+  margin-top: 0.16rem;
+  color: var(--accent-amber);
+}
+
+.instinct-entry-title {
+  position: relative;
+  padding-block: clamp(1.2rem, 3.8vw, 2.4rem) clamp(1.25rem, 2.8vw, 1.7rem);
+}
+
+.instinct-wordmark {
+  font: 400 clamp(3.8rem, 15vw, 11rem)/0.93 var(--font-display);
+  letter-spacing: 0.018em;
+  text-transform: uppercase;
+  paint-order: stroke fill;
+  -webkit-text-stroke: 0.045em #fff3da;
+  text-shadow: 0.03em 0.048em #46331c39;
+}
+
+.instinct-wordmark span,
+.wayout-motto strong {
+  color: var(--accent-amber);
+}
+
+.wayout-motto {
+  display: inline-block;
+  margin-top: clamp(0.65rem, 2vw, 1.3rem);
+  border-block: 1px solid #a9714180;
+  padding: 0.45rem 0.85rem;
+  font: 400 clamp(0.74rem, 2.2vw, 1.4rem)/1.2 var(--font-display);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.wayout-rounds {
+  display: grid;
+  width: min(100%, 48rem);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(0.3rem, 2vw, 0.85rem);
+  margin-top: 0.6rem;
+  list-style: none;
+}
+
+.wayout-rounds li {
+  position: relative;
+  display: grid;
+  min-height: 3.8rem;
+  place-items: center;
+  border: 1px solid #a97141bc;
+  border-radius: 0.45rem;
+  background: #fff7e6df;
+  padding: 1.15rem 0.25rem 0.5rem;
+  font: 400 clamp(0.68rem, 2vw, 1.15rem)/1.12 var(--font-display);
+  letter-spacing: 0.035em;
+  text-transform: uppercase;
+}
+
+.wayout-rounds li[aria-current='step'] {
+  border-color: #891e28;
+  background: #891e28;
+  color: #fff6e4;
+}
+
+.wayout-round-number {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  display: grid;
+  width: 1.65rem;
+  aspect-ratio: 1;
+  place-items: center;
+  transform: translate(-50%, -48%);
+  border: 1px solid #bc8e60;
+  border-radius: 50%;
+  background: #fff7e9;
+  color: #891e28;
+  font-size: 0.72rem;
+}
+
+.instinct-signin {
+  display: grid;
+  width: min(100%, 33rem);
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  margin: 0.85rem auto 0;
   border: 1px solid var(--border-hairline);
-  border-radius: 1.5rem;
+  border-top: 3px solid var(--accent-amber);
   background: var(--bg-panel);
-  box-shadow: 0 24px 80px #0008;
+  padding: clamp(1rem, 3vw, 1.5rem);
+  box-shadow: 0 12px 32px #60422214;
+}
+
+.wayout-signin-title {
+  font: 400 clamp(1.6rem, 4vw, 2.25rem)/1.12 var(--font-display);
+  letter-spacing: 0.025em;
+  text-transform: uppercase;
+}
+
+.instinct-code-input {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--border-hairline);
+  border-radius: 0.4rem;
+  background: #fffbf2;
+  padding: 0.7rem 0.55rem 0.7rem 0.95rem;
+  color: var(--text-primary);
+  caret-color: var(--accent-amber);
+  font: 700 clamp(1.35rem, 5vw, 1.8rem)/1.25 var(--font-mono);
+  letter-spacing: 0.26em;
+  text-align: center;
+  text-transform: uppercase;
+}
+
+.instinct-code-input::placeholder {
+  color: #93785e;
+}
+
+.instinct-code-input[aria-invalid='true'] {
+  border-color: var(--accent-red);
+}
+
+.instinct-join-button {
+  display: flex;
+  min-height: 3.2rem;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.95rem;
+}
+
+.instinct-signin-help {
+  display: grid;
+  gap: 0.65rem;
+  border-top: 1px solid var(--border-hairline);
+  padding-top: 0.85rem;
+}
+
+.instinct-lobby-art {
+  display: grid;
+  min-height: 10rem;
+  align-content: end;
+  border-bottom: 1px solid var(--border-hairline);
+  padding: clamp(1rem, 4vw, 2rem);
+  background:
+    linear-gradient(90deg, #fff4e0 2%, #fff4e0c4 45%, #fff4e044 100%),
+    #f7e5c5 url('/wayout-doorway.jpg') center 46% / cover;
+}
+
+.instinct-round-label {
+  margin-bottom: 0.6rem;
+  color: var(--accent-amber);
+  font: 700 0.7rem/1.4 var(--font-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.instinct-brand {
+  border-radius: 0.4rem;
+  padding: 0.25rem 0.5rem;
+  background: var(--accent-amber);
+  color: var(--bg-console);
+  font-weight: 700;
 }
 
 .instinct-hero {
@@ -103,26 +330,6 @@
   background:
     repeating-radial-gradient(ellipse at 78% 8%, transparent 0 2rem, #b9acff35 2.05rem 2.12rem, transparent 2.18rem 3.4rem),
     linear-gradient(145deg, #53418b, #1d173b 62%, #141625);
-}
-
-.instinct-wordmark {
-  font-family: var(--font-display);
-  font-size: clamp(3.4rem, 10vw, 9rem);
-  text-transform: uppercase;
-  line-height: 1;
-}
-
-.instinct-signin {
-  align-self: center;
-  padding: clamp(1.25rem, 3.5vw, 3.5rem);
-}
-
-.instinct-brand {
-  border-radius: 0.4rem;
-  padding: 0.25rem 0.5rem;
-  background: var(--accent-amber);
-  color: var(--bg-console);
-  font-weight: 700;
 }
 
 .instinct-admin-layout {
@@ -138,13 +345,7 @@
 }
 
 @media (max-width: 820px) {
-  .wayout-entry {
-    grid-template-columns: 1fr;
-  }
-
-  .instinct-hero {
-    min-height: 12rem;
-  }
+  .instinct-hero { min-height: 12rem; }
 }
 
 .wayout-qualification {

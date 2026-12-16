@@ -47,14 +47,15 @@ export function OptionCard({
     <button
       type="button"
       disabled={disabled}
+      aria-pressed={selected || locked}
       onClick={onSelect}
       onContextMenu={(e) => e.preventDefault()}
-      className={`w-full min-h-[56px] p-3.5 border text-left flex items-center gap-3.5 transition-all duration-150 ${containerStyle} ${
+      className={`flex min-h-[56px] w-full items-center gap-3 rounded-lg border p-3 text-left transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent-amber)] ${containerStyle} ${
         dimmed ? 'opacity-45' : ''
       } ${disabled ? 'cursor-default' : 'cursor-pointer active:translate-y-px'}`}
     >
       <span
-        className={`w-9 h-9 shrink-0 border flex items-center justify-center font-mono-tech text-sm font-bold ${badgeStyle}`}
+        className={`flex size-8 shrink-0 items-center justify-center rounded-md border font-mono-tech text-sm font-bold ${badgeStyle}`}
       >
         {locked ? '✓' : letter}
       </span>

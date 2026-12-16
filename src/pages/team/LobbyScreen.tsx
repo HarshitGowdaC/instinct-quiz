@@ -1,4 +1,4 @@
-import { Badge, Button, Panel, Stat } from '../../components/ui';
+import { Badge, Button, Stat } from '../../components/ui';
 
 interface LobbyScreenProps {
   teamName: string;
@@ -16,57 +16,31 @@ export function LobbyScreen({
   onOpenRules,
 }: LobbyScreenProps) {
   return (
-    <Panel
-      label="STANDBY // PRE-DEPLOYMENT"
-      rightSlot={
-        <Badge tone={connected ? 'green' : 'amber'}>
-          {connected ? 'LINK ACTIVE' : 'RECONNECTING'}
-        </Badge>
-      }
-    >
-      <div className="space-y-6 py-2">
-        <div className="flex items-center gap-4">
-          <div className="relative w-12 h-12 shrink-0 flex items-center justify-center">
-            <span
-              aria-hidden="true"
-              className="absolute inset-0 rounded-full border border-[var(--accent-amber)] animate-radar"
-            />
-            <span
-              aria-hidden="true"
-              className="w-3 h-3 rounded-full bg-[var(--accent-amber)]"
-            />
-          </div>
-          <div className="min-w-0">
-            <p className="font-mono-tech text-[11px] font-bold uppercase tracking-widest text-[var(--text-muted)]">
-              REGISTERED UNIT
+    <section className="overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-panel)] shadow-xl">
+      <div className="instinct-lobby-art">
+        <p className="instinct-round-label">Round 1 <span aria-hidden="true">/</span> Lobby</p>
+        <h1 className="break-words font-display text-4xl uppercase sm:text-5xl">{teamName}</h1>
+        {members && <p className="mt-2 break-words text-sm text-[var(--text-muted)]">{members}</p>}
+      </div>
+      <div className="space-y-5 p-4 sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold">Waiting for the host</h2>
+            <p className="mt-1 text-sm leading-relaxed text-[var(--text-muted)]">
+              Keep this screen open. It will update when the host is ready.
             </p>
-            <h1 className="font-display text-3xl sm:text-4xl uppercase truncate text-[var(--text-primary)]">
-              {teamName}
-            </h1>
-            {members && (
-              <p className="font-mono-tech text-xs text-[var(--text-muted)] truncate mt-0.5">
-                {members}
-              </p>
-            )}
           </div>
+          <Badge tone={connected ? 'green' : 'amber'}>
+            {connected ? 'CONNECTED' : 'RECONNECTING'}
+          </Badge>
         </div>
-
-        <div className="border border-[var(--border-hairline)] bg-[var(--bg-console)] p-4 space-y-1">
-          <p className="font-mono-tech text-sm font-bold text-[var(--accent-amber)]">
-            Waiting for the host to open the next scenario
-          </p>
-          <p className="text-xs text-[var(--text-muted)]">
-            Keep this screen open. Scenarios deploy automatically when the host starts.
-          </p>
-        </div>
-
-        <div className="border-t border-[var(--border-hairline)] pt-4 flex items-center justify-between gap-3">
-          <Stat label="UNITS ONLINE" value={teamsJoined} accent="amber" />
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-hairline)] pt-4">
+          <Stat label="TEAMS ONLINE" value={teamsJoined} accent="amber" />
           <Button type="button" variant="secondary" onClick={onOpenRules}>
-            VIEW RULES
+            View rules
           </Button>
         </div>
       </div>
-    </Panel>
+    </section>
   );
 }

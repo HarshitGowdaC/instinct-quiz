@@ -410,7 +410,7 @@ export function TeamApp() {
       : null;
 
   return (
-    <EmergencyShell rightBadge={rightBadge} reconnecting={reconnecting} landing={!token && !sessionReplaced}>
+    <EmergencyShell participant rightBadge={rightBadge} reconnecting={reconnecting} landing={!token && !sessionReplaced}>
       {token && forfeitWarning && (
         <div className="mb-4 flex flex-wrap items-center gap-2">
           <Toast tone="red" message={forfeitWarning} />
